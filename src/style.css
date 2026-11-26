@@ -422,3 +422,6 @@ body.con-pdf #doc{padding-right:calc(min(48%,720px) + 24px)}
 body:not([data-os=darwin]) .pdfp{top:40px}
 @media(max-width:900px){.pdfp{width:100%}body.con-pdf #doc{padding-right:56px}}
 .pdfp-h .dsub,.pdfp-h button{white-space:nowrap}.pdfp-h .dsub{flex:none}.pdfp-h b{flex:1}
+
+/* repintado automático (la carpeta cambió): sin animaciones de entrada */
+body.refresco *{animation:none!important}

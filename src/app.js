@@ -22,7 +22,11 @@ const norm = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 const short = (n) => n.title.replace(/^[A-Z]+ · /, '');
 const sigOf = (n) => n.path.split('/')[1];
 
-async function load() {
+// auto = recarga porque cambió algo en la carpeta (iCloud, git u otro programa tocan ficheros a menudo): no se cambia de pantalla
+// y, si los apuntes son los mismos, no se vuelve a pintar nada (antes se repintaba el Inicio y un apunte volvía arriba del todo)
+let firmaIdx = '';
+const firmaDe = (ns) => ns.map(n => `${n.path}:${(n.body || '').length}:${n.updated || ''}:${n.title}`).join('|');
+async function load(auto) {
   await cargaAsignaturas();
   const r = await window.brain.index();
   if (!r.ok) {
@@ -30,14 +34,25 @@ async function load() {
     const d = el('div', 'empty'); d.append(el('h2', null, 'No encuentro tus apuntes'), el('p', null, r.error || 'Elige la carpeta de tus apuntes.'));
     const b = el('button', null, 'Elegir carpeta…'); b.onclick = () => window.brain.pick(); d.append(b); doc.append(d); return;
   }
+  const firma = firmaDe(r.notes || []), igual = auto === true && firma === firmaIdx; firmaIdx = firma;
+  if (igual) { loadDash(); return; }   // nada nuevo en los apuntes: solo se refrescan las entregas (pueden haber cambiado en entregas/)
+  const antes = current && byPath.get(current) ? byPath.get(current).body : null;
   root = r.root; notes = r.notes; modoVault = r.modo || 'brain'; $('#pushbtn').style.display = modoVault === 'carpeta' ? 'none' : '';   // publicar apuntes solo existe con estructura de Brain
   byPath = new Map(notes.map(n => [n.path, n]));
   byBase = new Map(); for (const n of notes) { const k = norm(n.base); if (!byBase.has(k)) byBase.set(k, n); }
   for (const n of notes) n.hay = norm(n.title + '\n' + n.body);
   q.value ? search(q.value) : buildTree();
   loadDash(); loadBB(); loadMsgs(); if (!statusIniciado) { statusIniciado = true; refreshStatus(); }   // primer chequeo del LED aunque no haya llegado ningún evento de sincronización
-  if (view === 'dash' || view === 'study' || view === 'avisos' || view === 'horario' || view === 'mensajes' || view === 'notas' || view === 'preguntar' || view === 'ajustes' || view === 'plan' || view === 'dudas') {} else if (current && byPath.has(current)) show(current); else if (!current) home();
+  if (view !== 'notes') {}   // cualquier otra pantalla (Dashboard, Simulacros, Ajustes…) se queda como está
+  else if (current && byPath.has(current)) {
+    if (auto !== true || byPath.get(current).body !== antes) { const y = doc.scrollTop; if (auto === true) refrescoSuave(); show(current); if (auto === true) doc.scrollTop = y; }   // solo si el apunte cambió, y sin perder la posición
+  }
+  else if (current) {}   // el apunte ha desaparecido un momento (p. ej. iCloud lo está descargando): no se salta al Inicio
+  else if (hist[hp] && hist[hp][0] === '@' && hist[hp] !== '@home' && NOMBRES[hist[hp].slice(1)]) { if (auto === true) refrescoSuave(); subject(hist[hp].slice(1)); }   // página de una asignatura
+  else { if (auto === true) refrescoSuave(); home(); }
 }
+// Durante un repintado automático no se repiten las animaciones de entrada
+function refrescoSuave() { document.body.classList.add('refresco'); setTimeout(() => document.body.classList.remove('refresco'), 500); }
 
 function buildTree() {
   tree.replaceChildren();
@@ -149,7 +164,7 @@ q.addEventListener('input', () => search(q.value));
 q.addEventListener('keydown', (e) => { if (e.key === 'Escape') { q.value = ''; buildTree(); q.blur(); } });
 $('#hbtn').onclick = () => { if (q.value) { q.value = ''; buildTree(); } home(); };   // Inicio: pantalla principal con las asignaturas
 $('#back').onclick = () => nav(-1); $('#fwd').onclick = () => nav(1);
-window.brain.onChanged(() => { load(); refreshStatus(); });
+window.brain.onChanged(() => { load(true); refreshStatus(); });
 window.brain.onSearch(() => { if (typeof paleta === 'function') paleta(); else { q.focus(); q.select(); } });   // Cmd/Ctrl+K (atajo del menú): paleta de búsqueda global
 
 // ---- LED de sincronización con GitHub ----
