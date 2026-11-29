@@ -684,20 +684,44 @@ const SOSPECHA = /-----BEGIN [A-Z ]*PRIVATE KEY|AKIA[0-9A-Z]{16}|(?:password|pas
 async function cambiosApuntes() {
   // execFile directo: git() hace trim() y comería el espacio inicial del estado ' M'
   const raw = await new Promise((res, rej) => execFile(GIT, ['-c', 'core.quotePath=false', 'status', '--porcelain', '-z', '-uall', '--', ...PATHSPECS], gitOpts(30000), (e, so) => e ? rej(new Error(String(e.message))) : res(so || '')));
-  return PUB.parseEstado(raw, (f) => SOSPECHA.test(fs.readFileSync(path.join(vault, f), 'utf8')));
+  const files = PUB.parseEstado(raw, (f) => SOSPECHA.test(fs.readFileSync(path.join(vault, f), 'utf8')));
+  // Notas que se quedan casi vacías respecto a lo último publicado: se avisa en la lista (no se bloquea)
+  if (files.some(f => f.status === 'modificado')) {
+    const ns = await new Promise((res) => execFile(GIT, ['-c', 'core.quotePath=false', 'diff', '--numstat', '-z', 'HEAD', '--', ...PATHSPECS], gitOpts(30000), (e, so) => res(e ? '' : so || '')));
+    const rec = PUB.recortes(ns);
+    for (const f of files) if (rec[f.path]) f.pierde = rec[f.path];
+  }
+  return files;
 }
 ipcMain.handle('push:preview', async (e) => { if (!fromWin(e)) return { ok: false, msg: 'No permitido' }; if (!L.esBrain(vault)) return { ok: false, msg: 'Publicar apuntes solo está disponible en carpetas con estructura de Brain' }; try { return { ok: true, files: await cambiosApuntes() }; } catch (e) { return { ok: false, msg: String(e.message || e) }; } });
 const NET = /resolve host|unable to access|Could not read|timed out|Connection/i;
 async function conReintentos(args) { let r; for (let i = 0; i < 4; i++) { r = await git(args); if (!r.err || !NET.test(r.out)) break; await sleep(5000); } return r; }
-ipcMain.handle('push:do', (e, message) => (fromWin(e) ? enCola(() => publicar(message)) : { ok: false, msg: 'No permitido' }));
-async function publicar(message) {
+ipcMain.handle('push:do', (e, message, opts) => (fromWin(e) ? enCola(() => publicar(message, opts)) : { ok: false, msg: 'No permitido' }));
+// Recuperar notas borradas en esta copia: las vuelve a sacar de lo último publicado (HEAD). Solo rutas que figuran como borradas.
+ipcMain.handle('push:recuperar', (e, rutas) => (fromWin(e) ? enCola(async () => {
+  try {
+    const borradas = new Set((await cambiosApuntes()).filter(f => f.status === 'borrado').map(f => f.path));
+    const sel = (Array.isArray(rutas) ? rutas : []).map(String).filter(r => borradas.has(r));
+    if (!sel.length) return { ok: false, msg: 'No hay notas borradas que recuperar' };
+    const r = await git(['checkout', 'HEAD', '--', ...sel]);
+    if (r.err) return { ok: false, msg: 'git checkout: ' + r.out.slice(0, 200) };
+    envia('vault:changed');
+    return { ok: true, msg: `Recuperadas ${sel.length} nota(s)` };
+  } catch (err) { return { ok: false, msg: String(err.message || err) }; }
+}) : { ok: false, msg: 'No permitido' }));
+async function publicar(message, opts = {}) {
   if (!L.esBrain(vault)) return { ok: false, msg: 'Publicar apuntes solo está disponible en carpetas con estructura de Brain' };
   try {
     const files = await cambiosApuntes();
     if (!files.length) return { ok: true, msg: 'No hay notas nuevas que publicar (apuntes, entregas ni fichas)' };
-    const msg = (String(message || '').trim() || PUB.mensaje(files)).slice(0, 200);
-    let r = await git(['add', '-A', '--', ...PATHSPECS]); if (r.err) return { ok: false, msg: 'git add: ' + r.out };
-    r = await git(['commit', '-m', msg, '--', ...PATHSPECS]); if (r.err) return { ok: false, msg: 'git commit: ' + r.out.slice(0, 200) };
+    // Solo se suben las nuevas y modificadas; una nota borrada solo se borra en GitHub si se marcó a mano (ver src/publicar.js)
+    const pl = PUB.plan(files, opts && opts.borrar), rutas = [...pl.subir, ...pl.borrar];
+    if (!rutas.length) return { ok: true, msg: `Solo hay ${pl.omitidos.length} nota(s) borrada(s) sin marcar: márcalas para borrarlas también en GitHub o pulsa «Recuperar»` };
+    const msg = (String(message || '').trim() || PUB.mensaje(rutas.map(p => ({ path: p })))).slice(0, 200);
+    let r;
+    if (pl.subir.length) { r = await git(['add', '--', ...pl.subir]); if (r.err) return { ok: false, msg: 'git add: ' + r.out }; }
+    if (pl.borrar.length) { r = await git(['rm', '--cached', '--quiet', '--ignore-unmatch', '--', ...pl.borrar]); if (r.err) return { ok: false, msg: 'git rm: ' + r.out }; }
+    r = await git(['commit', '-m', msg, '--', ...rutas]); if (r.err) return { ok: false, msg: 'git commit: ' + r.out.slice(0, 200) };   // --only con las rutas exactas: nada más entra en el commit
     r = await conReintentos(['push']);
     if (r.err && /rejected|non-fast-forward|fetch first/i.test(r.out)) {      // remoto con commits nuevos: rebase de la rama y reintento (nunca force)
       const rb = await conReintentos(['pull', '--rebase', '--autostash']);
@@ -707,7 +731,7 @@ async function publicar(message) {
     if (r.err) return { ok: false, msg: 'Commit hecho en local, pero el push falló: ' + r.out.slice(-200) };
     const h = (await git(['rev-parse', '--short', 'HEAD'])).out;
     envia('vault:changed');
-    return { ok: true, msg: `Publicadas ${files.length} nota(s) en GitHub (${h})` };
+    return { ok: true, msg: `Publicadas ${rutas.length} nota(s) en GitHub (${h})` + (pl.omitidos.length ? ` · ${pl.omitidos.length} borrada(s) sin publicar` : '') };
   } catch (e) { return { ok: false, msg: String(e.message || e) }; }
 }
 

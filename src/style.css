@@ -63,7 +63,7 @@ select option,select optgroup{background:var(--bg);color:var(--fg)}
 .two{display:flex;gap:8px}.two select{flex:1}
 .box select,#p-msg{padding:6px 8px;border:0;border-radius:8px;background:var(--hover);outline:none}#p-msg{width:100%}
 #drop{margin:12px 0;border:1.5px dashed var(--line);border-radius:12px;padding:20px;text-align:center;color:var(--mut)}#drop.over{border-color:var(--acc);background:var(--sel)}
-#m-list,#p-list{max-height:150px;overflow:auto;padding-left:18px;font-size:12px}#p-list .w{color:var(--warn-t)}
+#m-list,#p-list{max-height:150px;overflow:auto;padding-left:18px;font-size:12px}#p-list .w{color:var(--warn-t)}#p-list label{display:flex;gap:6px;align-items:center;cursor:pointer}
 .row{display:flex;justify-content:flex-end;gap:8px;margin-top:10px}
 .box button{border:0;border-radius:8px;padding:6px 13px;background:var(--hover);cursor:pointer}.box button.pri{background:var(--acc);color:#fff}.box button:disabled{opacity:.4}
 

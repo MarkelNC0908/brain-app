@@ -27,4 +27,33 @@ function mensaje(files) {
   return soloApuntes ? `apuntes: ${n} nota(s) actualizada(s) desde Brain` : `brain: ${n} nota(s) actualizada(s) desde Brain (apuntes, entregas o fichas)`;
 }
 
-module.exports = { PATHSPECS, parseEstado, mensaje };
+// 1.0.24: los borrados ya no se publican solos. El 2026-11-29 una copia de Windows a la que le faltaban notas de entregas/
+// las borró en GitHub al publicar (git add -A sube también las eliminaciones). Ahora cada nota borrada hay que marcarla a mano;
+// si no se marca, se queda fuera del commit y se puede recuperar desde GitHub.
+// borrarOk: rutas que el usuario marcó para borrar. Solo cuentan las que de verdad figuran como borradas.
+function plan(files, borrarOk = []) {
+  const ok = new Set((Array.isArray(borrarOk) ? borrarOk : []).map(String));
+  const subir = [], borrar = [], omitidos = [];
+  for (const f of files) {
+    if (f.status !== 'borrado') subir.push(f.path);
+    else if (ok.has(f.path)) borrar.push(f.path);
+    else omitidos.push(f.path);
+  }
+  return { subir, borrar, omitidos };
+}
+
+// Salida de `git diff --numstat HEAD -z`: líneas añadidas y quitadas por fichero. Sirve para avisar de una nota que se queda
+// casi vacía (la guía de la defensa de la Práctica 2 pasó de ~90 líneas a una plantilla). Umbral elegido por mí: pierde 20 líneas
+// o más y quita más del doble de las que añade.
+function recortes(raw) {
+  const out = {};
+  for (const reg of String(raw || '').split('\0').filter(Boolean)) {
+    const m = reg.match(/^(\d+)\t(\d+)\t(.+)$/);
+    if (!m) continue;
+    const add = +m[1], del = +m[2];
+    if (del >= 20 && del > 2 * add) out[m[3]] = del - add;
+  }
+  return out;
+}
+
+module.exports = { PATHSPECS, parseEstado, mensaje, plan, recortes };

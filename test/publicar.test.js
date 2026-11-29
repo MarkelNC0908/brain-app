@@ -1,4 +1,4 @@
-// «Publicar apuntes» (1.0.23): además de apuntes/, sube entregas/ y la ficha <sigla>.md, que es lo que cambia la app
+// «Publicar apuntes» (1.0.23 y 1.0.24): además de apuntes/, sube entregas/ y la ficha <sigla>.md, que es lo que cambia la app
 // al mover una tarjeta del Dashboard. Con la 1.0.22 la lista salía vacía («No hay apuntes nuevos») y esos cambios no llegaban a GitHub.
 // Se prueba con un repositorio git real (con su remoto) en una carpeta temporal y los mismos comandos que usa main.js.
 const fs = require('fs'), os = require('os'), path = require('path'), { execFileSync } = require('child_process');
@@ -53,10 +53,37 @@ try {
   t('lo demás sigue sin guardar y sin subir', /_entrada\/enunciado\.md/.test(resto) && /99-Privado\/claves\.md/.test(resto) && /04-IA\/registro\.md/.test(resto));
   t('tras publicar no queda nada pendiente', estado().length === 0);
 
-  // Borrar una entrega también se publica (git add -A con pathspec)
-  fs.unlinkSync(path.join(vault, '02-Asignaturas/brs/entregas/2026-11-29-defensa-practica-2.md'));
-  const b = estado();
-  t('una entrega borrada sale como «borrado»', b.length === 1 && b[0].status === 'borrado');
+  // ---- 1.0.24: el caso de Windows del 2026-11-29 (faltan notas y una guía se queda en plantilla) ----
+  escribe('02-Asignaturas/brs/entregas/2026-10-11-practica-1.md', '---\ntype: entrega\nstatus: calificada\ngrade: 9/10\n---\n' + 'línea de la práctica\n'.repeat(30));
+  escribe('02-Asignaturas/brs/entregas/2026-11-22-practica-2.md', '---\ntype: entrega\nstatus: entregada\n---\n' + 'enunciado\n'.repeat(40));
+  git(['add', '-A']); git(['commit', '-q', '-m', 'más entregas']); git(['push', '-q']);
+  fs.unlinkSync(path.join(vault, '02-Asignaturas/brs/entregas/2026-10-11-practica-1.md'));            // le faltan notas a esta copia
+  fs.unlinkSync(path.join(vault, '02-Asignaturas/brs/entregas/2026-11-22-practica-2.md'));
+  escribe('02-Asignaturas/brs/entregas/2026-11-22-practica-2.md'.replace('2026-11-22-practica-2', '2026-12-27-entrega-practica-3'), '---\nstatus: en-curso\n---\n');   // y un cambio legítimo
+  const w = estado(), borr = w.filter(f => f.status === 'borrado').map(f => f.path).sort();
+  t('las borradas salen como «borrado»', borr.join('|') === '02-Asignaturas/brs/entregas/2026-10-11-practica-1.md|02-Asignaturas/brs/entregas/2026-11-22-practica-2.md');
+  const pl = P.plan(w, []);
+  t('sin marcar, las borradas no se publican', pl.borrar.length === 0 && pl.omitidos.length === 2 && pl.subir.join() === '02-Asignaturas/brs/entregas/2026-12-27-entrega-practica-3.md');
+  t('marcar una ruta que no está borrada no la borra', P.plan(w, ['02-Asignaturas/brs/brs.md', '../x']).borrar.length === 0);
+  // Mismos comandos que publicar() en main.js
+  const publica = (p) => { const rutas = [...p.subir, ...p.borrar]; if (p.subir.length) git(['add', '--', ...p.subir]); if (p.borrar.length) git(['rm', '--cached', '--quiet', '--ignore-unmatch', '--', ...p.borrar]); git(['commit', '-q', '-m', P.mensaje(rutas.map(x => ({ path: x }))), '--', ...rutas]); git(['push', '-q']); return rutas; };
+  publica(pl);
+  const enRemoto = (f) => { try { execFileSync('git', ['cat-file', '-e', 'main:' + f], { cwd: remoto, stdio: 'ignore' }); return true; } catch { return false; } };
+  t('GitHub conserva las notas que faltaban en esta copia', enRemoto('02-Asignaturas/brs/entregas/2026-10-11-practica-1.md') && enRemoto('02-Asignaturas/brs/entregas/2026-11-22-practica-2.md'));
+  t('y recibe el cambio legítimo', enRemoto('02-Asignaturas/brs/entregas/2026-12-27-entrega-practica-3.md'));
+  t('las borradas siguen pendientes en local', estado().filter(f => f.status === 'borrado').length === 2);
+  // Recuperar (git checkout HEAD -- rutas) las devuelve
+  git(['checkout', 'HEAD', '--', '02-Asignaturas/brs/entregas/2026-10-11-practica-1.md']);
+  t('recuperar devuelve la nota', /grade: 9\/10/.test(fs.readFileSync(path.join(vault, '02-Asignaturas/brs/entregas/2026-10-11-practica-1.md'), 'utf8')));
+  // Borrado marcado a mano: sí llega a GitHub
+  publica(P.plan(estado(), ['02-Asignaturas/brs/entregas/2026-11-22-practica-2.md']));
+  t('una borrada marcada se borra en GitHub', !enRemoto('02-Asignaturas/brs/entregas/2026-11-22-practica-2.md') && enRemoto('02-Asignaturas/brs/entregas/2026-10-11-practica-1.md'));
+  t('no queda nada pendiente', estado().length === 0);
+  // Nota que se queda en plantilla: aviso «pierde N líneas»
+  escribe('02-Asignaturas/brs/entregas/2026-10-11-practica-1.md', '---\ntype: entrega\nstatus: calificada\n---\n');
+  const rec = P.recortes(git(['diff', '--numstat', '-z', 'HEAD', '--', ...P.PATHSPECS]));
+  t('aviso de nota recortada', rec['02-Asignaturas/brs/entregas/2026-10-11-practica-1.md'] >= 30);
+  t('un cambio pequeño no avisa', Object.keys(P.recortes('3\t2\tx.md\0' + '0\t19\ty.md\0' + '15\t25\tz.md\0')).length === 0);
 } catch (e) { t('error inesperado: ' + e.message, false); }
 finally { try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {} }
 console.log(`ok ${ok} ko ${ko}`);

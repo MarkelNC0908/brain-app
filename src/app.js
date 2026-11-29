@@ -237,19 +237,47 @@ mGo.onclick = async () => {
 };
 
 // ---- Publicar apuntes (commit + push de apuntes/, entregas/ y fichas de asignatura; ver src/publicar.js) ----
-const pm = $('#pmodal'), pList = $('#p-list'), pGo = $('#p-go'), pRes = $('#p-res');
+const pm = $('#pmodal'), pList = $('#p-list'), pGo = $('#p-go'), pRes = $('#p-res'), pRec = $('#p-rec');
+let pFiles = [];
+const pBorrar = () => [...pList.querySelectorAll('input[data-borrar]:checked')].map(c => c.dataset.borrar);
+// Las notas borradas no se publican salvo que se marquen una a una (1.0.24): una copia a la que le faltan notas no debe borrarlas en GitHub
+function pintaPush() {
+  const borradas = pFiles.filter(f => f.status === 'borrado'), resto = pFiles.filter(f => f.status !== 'borrado');
+  pList.replaceChildren(
+    ...resto.map(f => el('li', f.warn || f.pierde ? 'w' : null, `${f.status} · ${f.path.replace('02-Asignaturas/', '')}${f.warn ? '  ⚠ parece contener una clave o contraseña' : ''}${f.pierde ? `  ⚠ pierde ${f.pierde} líneas respecto a GitHub` : ''}`)),
+    ...borradas.map(f => { const li = el('li', 'w'), lb = el('label'), cb = el('input'); cb.type = 'checkbox'; cb.dataset.borrar = f.path; cb.onchange = estadoPush;
+      lb.append(cb, ` borrar también en GitHub · ${f.path.replace('02-Asignaturas/', '')}`); li.append(lb); return li; }));
+  pRec.hidden = !borradas.length; estadoPush();
+}
+function estadoPush() {
+  const nb = pFiles.filter(f => f.status === 'borrado').length, marcadas = pBorrar().length, subir = pFiles.length - nb;
+  const avisos = [];
+  if (pFiles.some(f => f.warn)) avisos.push('Posibles credenciales: no publiques datos sensibles.');
+  if (pFiles.some(f => f.pierde)) avisos.push('Alguna nota pierde mucho texto: si no lo quitaste tú, no publiques y pulsa Sincronizar o recupérala.');
+  if (nb) avisos.push(`${nb} nota(s) borrada(s) en este equipo: no se borran en GitHub salvo que las marques. Si no las borraste tú, pulsa «Recuperar».`);
+  pRes.textContent = avisos.join(' '); pGo.disabled = !(subir + marcadas);
+}
 async function openPush() {
-  pm.hidden = false; pRes.classList.remove('err'); pRes.textContent = 'Buscando cambios…'; pList.replaceChildren(); pGo.disabled = true; $('#p-msg').value = '';
+  pm.hidden = false; pRes.classList.remove('err'); pRes.textContent = 'Buscando cambios…'; pList.replaceChildren(); pGo.disabled = true; pRec.hidden = true; $('#p-msg').value = ''; pFiles = [];
   let r; try { r = await window.brain.pushPreview(); } catch (e) { r = { ok: false, msg: String(e && e.message || e) }; }
   if (!r || !r.ok) { pRes.textContent = 'Error: ' + ((r && r.msg) || 'sin respuesta'); pRes.classList.add('err'); return; }
   if (!r.files.length) { pRes.textContent = 'No hay notas nuevas ni modificadas (apuntes, entregas ni fichas).'; return; }
-  pList.replaceChildren(...r.files.map(f => el('li', f.warn ? 'w' : null, `${f.status} · ${f.path.replace('02-Asignaturas/', '')}${f.warn ? '  ⚠ parece contener una clave o contraseña' : ''}`)));
-  pRes.textContent = r.files.some(f => f.warn) ? 'Posibles credenciales: no publiques datos sensibles.' : ''; pGo.disabled = false;
+  pFiles = r.files; pintaPush();
 }
 pGo.onclick = async () => {
+  const borrar = pBorrar();
+  if (borrar.length && !confirm(`Se borrarán en GitHub ${borrar.length} nota(s):\n\n${borrar.map(b => '· ' + b.replace('02-Asignaturas/', '')).join('\n')}\n\n¿Seguro?`)) return;
   pGo.disabled = true; pRes.textContent = 'Publicando…';
-  let r; try { r = await window.brain.pushDo($('#p-msg').value); } catch (e) { r = { ok: false, msg: String(e && e.message || e) }; }
+  let r; try { r = await window.brain.pushDo($('#p-msg').value, { borrar }); } catch (e) { r = { ok: false, msg: String(e && e.message || e) }; }
   pRes.textContent = r.msg; pRes.classList.toggle('err', !r.ok); if (!r.ok) pGo.disabled = false; refreshStatus();
+};
+pRec.onclick = async () => {
+  const rutas = pFiles.filter(f => f.status === 'borrado').map(f => f.path);
+  pRec.disabled = true;
+  let r; try { r = await window.brain.pushRecuperar(rutas); } catch (e) { r = { ok: false, msg: String(e && e.message || e) }; }
+  pRec.disabled = false;
+  if (!r || !r.ok) { pRes.textContent = 'Error: ' + ((r && r.msg) || 'sin respuesta'); pRes.classList.add('err'); return; }
+  await openPush(); pRes.textContent = r.msg + (pRes.textContent ? ' · ' + pRes.textContent : ''); refreshStatus();
 };
 $('#pushbtn').onclick = openPush; $('#p-cancel').onclick = () => { pm.hidden = true; };
 window.brain.onPushRequest(openPush);
