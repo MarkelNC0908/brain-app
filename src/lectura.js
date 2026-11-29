@@ -18,8 +18,9 @@ function rachaEstudio() {
 
 // ---------- chips de estado ----------
 const LEC_CHIP = /\[(verificado(?: en el PDF)?|pendiente|PENDIENTE|supuesto|corregido|TEST diap\. ?\d+(?:[-–]\d+)?)\]/g;
+const LEC_CHIP_1 = new RegExp(LEC_CHIP.source);   // sin /g: con /g, .test() guarda lastIndex entre nodos y se saltaba uno de cada dos chips
 function lecChips(raiz) {
-  const w = document.createTreeWalker(raiz, NodeFilter.SHOW_TEXT, { acceptNode: (n) => (n.parentElement && n.parentElement.closest('pre,code,.chip') ? NodeFilter.FILTER_REJECT : LEC_CHIP.test(n.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP) });
+  const w = document.createTreeWalker(raiz, NodeFilter.SHOW_TEXT, { acceptNode: (n) => (n.parentElement && n.parentElement.closest('pre,code,.chip') ? NodeFilter.FILTER_REJECT : LEC_CHIP_1.test(n.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP) });
   const nodos = []; let n; while ((n = w.nextNode())) nodos.push(n);
   for (const t of nodos) {
     const f = document.createDocumentFragment(), s = t.nodeValue; let i = 0; LEC_CHIP.lastIndex = 0; let m;
@@ -97,7 +98,8 @@ function iniTarjetas() {
   const en = pend.find(i => i !== ex); if (en) { const n = dif(en.fecha); tarjeta('plan', 'Próxima entrega', cuando(n), `${en.sigla} · ${en.titulo}`, () => showDash(), n <= 2 ? 'hot' : ''); }
   if (!dash) tarjeta('dashboard', 'Entregas', '…', 'Calculando');
   const r = rachaEstudio(); tarjeta('estudiar', 'Racha de estudio', `${r.racha} día${r.racha === 1 ? '' : 's'}`, r.racha ? (r.hoy ? '¡Hoy ya cuenta!' : 'Estudia hoy para no perderla') : 'Abre un apunte o haz un test para empezarla', () => (typeof showStudy === 'function' ? showStudy() : null));
-  if (typeof simLee === 'function') { const pf = simPendientes(simLee(), hoy).length; if (pf) tarjeta('simulacros', 'Repasar fallos', `${pf} pregunta${pf > 1 ? 's' : ''}`, 'De tus simulacros, para hoy', () => { showSimulacros(); recursosCarga(true).then(() => { if (view === 'simulacros') simEmpieza(null, 'repaso'); }); }); }
+  if (typeof simLee === 'function') { const stS = simLee(), vivos = typeof simVivos === 'function' && typeof simBancos === 'function' ? new Set(simVivos(stS, simBancos()).map(([id]) => id)) : null, pf = simPendientes(stS, hoy).filter(([id]) => !vivos || vivos.has(id)).length;   // sin fallos huérfanos (banco renombrado o pregunta editada)
+    if (pf) tarjeta('simulacros', 'Repasar fallos', `${pf} pregunta${pf > 1 ? 's' : ''}`, 'De tus simulacros, para hoy', () => { showSimulacros(); recursosCarga(true).then(() => { if (view === 'simulacros') simEmpieza(null, 'repaso'); }); }); }
   const u = lecLee('brain-ultimo', null), nu = u && byPath.get(u.path);
   if (nu) tarjeta('libro', 'Sigue donde lo dejaste', short(nu), (NOMBRES[sigOf(nu)] || sigOf(nu)) + (u.t ? ' · ' + new Date(u.t).toLocaleDateString('es-ES', { day: 'numeric', month: 'short' }) : ''), () => go(nu.path));
 }

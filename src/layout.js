@@ -12,13 +12,13 @@ const esDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { retu
 const leer = (p) => { try { return fs.readFileSync(p, 'utf8'); } catch { return ''; } };
 const esBrain = (vault) => esDir(path.join(vault, '02-Asignaturas'));
 const slug = (n) => norm(n).replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 12).replace(/-+$/, '') || 'general';
-const titulo = (txt) => { const m = txt.match(/^---\r?\n([\s\S]*?)\r?\n---/); const t = m && m[1].match(/^title:\s*["']?(.*?)["']?\s*(?:#.*)?$/m); return t ? t[1].trim() : ''; };
+const titulo = (txt) => { const m = String(txt).replace(/^\uFEFF/, '').match(/^---\r?\n([\s\S]*?)\r?\n---/); const t = m && m[1].match(/^title:[ \t]*(.*)$/m); if (!t) return ''; const v = t[1].trim(), q = v.match(/^(["'])(.*)\1(?:\s+#.*)?$/); return (q ? q[2] : v.replace(/\s+#.*$/, '').replace(/^["']|["']$/g, '')).trim(); };   // sin BOM; «#» dentro de comillas no es comentario
 
 function recorre(dir, prof, out, raiz, soloRaiz) {
   if (prof > 6 || out.length > 3000) return;
   let ents; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
   for (const e of ents) {
-    if (e.name.startsWith('.')) continue;
+    if (e.name.startsWith('.') || e.isSymbolicLink()) continue;   // los enlaces simbólicos no se siguen (podrían salir del Brain o llevar a 99-Privado)
     const abs = path.join(dir, e.name);
     if (e.isDirectory()) { if (!soloRaiz && !IGNORAR.has(e.name.toLowerCase())) recorre(abs, prof + 1, out, raiz, false); }
     else if (TEXTO.test(e.name) || EXTERNO.test(e.name)) out.push({ rel: path.relative(raiz, abs).split(path.sep).join('/'), abs, texto: TEXTO.test(e.name) });

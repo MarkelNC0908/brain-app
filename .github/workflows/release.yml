@@ -5,8 +5,10 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+# Permisos mínimos: solo el trabajo «borrador» (crear el release) escribe en el repositorio.
+# Las acciones van fijadas por SHA (el comentario dice la versión); para actualizarlas, cambiar SHA y comentario juntos.
 permissions:
-  contents: write
+  contents: read
 jobs:
   pruebas:
     strategy:
@@ -15,8 +17,10 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false   # el token no se queda en .git/config (los scripts de npm ci no pueden leerlo)
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -40,8 +44,10 @@ jobs:
           - { os: ubuntu-latest, script: 'build:linux', carpeta: Brain-linux-x64, zip: Brain-linux-x64.zip }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false   # el token no se queda en .git/config (los scripts de npm ci no pueden leerlo)
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -73,10 +79,26 @@ jobs:
           echo "$L"
           [ -n "$L" ] || { echo 'No hay spawn-helper en el zip'; exit 1; }
           if echo "$L" | grep -q '^-rw-'; then echo 'spawn-helper sin permiso de ejecución en el zip'; exit 1; fi
+      # Prueba de arranque sobre la app YA EMPAQUETADA (la que se publica): .asar, node-pty compilado y permisos reales.
+      # La de «pruebas» usa el código fuente con Electron de node_modules y no habría visto, p. ej., el spawn-helper sin permiso de la 1.0.13-1.0.14.
+      - name: Prueba de arranque de la app empaquetada (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          D="$RUNNER_TEMP/humo-app"; rm -rf "$D"; mkdir -p "$D"
+          ditto -x -k "${{ matrix.zip }}" "$D"
+          BRAIN_HUMO_APP="$D/${{ matrix.carpeta }}/Brain.app/Contents/MacOS/Brain" npm run humo
+      - name: Prueba de arranque de la app empaquetada (Linux, con pantalla virtual)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          D="$RUNNER_TEMP/humo-app"; rm -rf "$D"; mkdir -p "$D"
+          unzip -q "${{ matrix.zip }}" -d "$D"
+          BRAIN_HUMO_APP="$D/${{ matrix.carpeta }}/Brain" xvfb-run -a npm run humo
       - name: Hash sha256 (solo en el registro; GitHub muestra el de cada adjunto en el release)
         shell: bash
         run: if command -v sha256sum >/dev/null; then sha256sum "${{ matrix.zip }}"; else shasum -a 256 "${{ matrix.zip }}"; fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.zip }}
           path: ${{ matrix.zip }}
@@ -85,8 +107,10 @@ jobs:
     needs: compilar
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write   # crear el release y subir los zips
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: salida
           merge-multiple: true

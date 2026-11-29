@@ -32,12 +32,17 @@ const PDF_DIAP = /\b(diap(?:ositivas?)?\.?|p(?:ág)?s?\.)\s*(\d+(?:\s*(?:,|y|-|�
 async function pdfEnlaces(n) {
   if (typeof recursosCarga === 'function') await recursosCarga();
   if (current !== n.path || view !== 'notes') return;   // mientras tanto se abrió otro apunte
-  const pdfs = pdfsDe(n); if (!pdfs.length) return; const pdf = pdfs[0];
+  const pdfs = pdfsDe(n); if (!pdfs.length) return;
+  // Con varios PDF: «diap. N» va a las diapositivas y «pág. N»/«p. N» al manual; si no se sabe cuál es cuál, «pág.» no se enlaza (abriría otra página)
+  const esManual = (x) => /manual|libro|apuntes|tema[_ -]?\d/i.test(x.rel + ' ' + x.titulo), esDiap = (x) => /diap|presentaci|slide|ppt/i.test(x.rel + ' ' + x.titulo);
+  const pdfDiap = pdfs.length === 1 ? pdfs[0] : (pdfs.find(esDiap) || pdfs.find(x => !esManual(x)) || pdfs[0]);
+  const pdfPag = pdfs.length === 1 ? pdfs[0] : (pdfs.find(x => esManual(x) && !esDiap(x)) || null);
   const w = document.createTreeWalker(doc, NodeFilter.SHOW_TEXT, { acceptNode: (t) => (t.parentElement && t.parentElement.closest('pre,code,a,.toc') ? NodeFilter.FILTER_REJECT : /diap|p(?:ág)?s?\./i.test(t.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP) });
   const nodos = []; let t; while ((t = w.nextNode())) nodos.push(t);
   for (const nodo of nodos) {
     const s = nodo.nodeValue, f = document.createDocumentFragment(); let i = 0, m, hubo = false; PDF_DIAP.lastIndex = 0;
     while ((m = PDF_DIAP.exec(s))) {
+      const pdf = /^diap/i.test(m[1]) ? pdfDiap : pdfPag; if (!pdf) continue;   // el texto sin enlazar se conserva: i no avanza
       hubo = true; f.append(s.slice(i, m.index), m[1] + ' ');
       const partes = m[2].split(/(\s*(?:,|y|-|–)\s*)/);
       for (const pz of partes) { if (/^\d+$/.test(pz)) { const a = el('a', 'diap-a', pz); a.href = '#'; a.title = `Ver la página ${pz} de ${pdf.rel.split('/').pop()}`; a.onclick = (e) => { e.preventDefault(); e.stopPropagation(); pdfAbre(pdf.rel, +pz, pdf.titulo); }; f.append(a); } else f.append(pz); }
@@ -46,7 +51,7 @@ async function pdfEnlaces(n) {
     if (!hubo) continue; f.append(s.slice(i)); nodo.replaceWith(f);
   }
   // botón para abrir el PDF entero
-  const meta = doc.querySelector('.meta'); if (meta && !meta.querySelector('.pdf-b')) { const b = el('button', 'tag pdf-b'); b.type = 'button'; b.append(icono('pdf', 12), document.createTextNode(' Ver el PDF del profesor')); b.onclick = () => pdfAbre(pdf.rel, 1, pdf.titulo); meta.append(b); }
+  const meta = doc.querySelector('.meta'); if (meta && !meta.querySelector('.pdf-b')) { const b = el('button', 'tag pdf-b'); b.type = 'button'; b.append(icono('pdf', 12), document.createTextNode(' Ver el PDF del profesor')); b.onclick = () => pdfAbre(pdfDiap.rel, 1, pdfDiap.titulo); meta.append(b); }
 }
 
 // ---------- búsqueda dentro de los PDF (opcional) ----------

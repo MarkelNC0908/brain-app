@@ -1,6 +1,7 @@
 // Fondos de pantalla del usuario: copias de sus imágenes en la carpeta de datos de la app (userData/fondos), fuera del Brain y de Git.
 // Cada imagen se guarda con un nombre aleatorio (16 hex + extensión); el nombre original solo se recuerda para enseñarlo (nombres.json).
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
+const { escribeJSON } = require('./jsonseguro');
 
 const MIME = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif' };
 const EXTS = Object.keys(MIME), MAX = 25 * 1024 * 1024, MAX_FONDOS = 60;
@@ -8,7 +9,7 @@ const ID = /^[a-f0-9]{16}\.(jpg|jpeg|png|webp|gif)$/;   // lo único que se acep
 
 const idValido = (id) => typeof id === 'string' && ID.test(id);
 const leeNombres = (dir) => { try { const j = JSON.parse(fs.readFileSync(path.join(dir, 'nombres.json'), 'utf8')); return j && typeof j === 'object' ? j : {}; } catch { return {}; } };
-const guardaNombres = (dir, n) => { try { fs.writeFileSync(path.join(dir, 'nombres.json'), JSON.stringify(n)); } catch {} };
+const guardaNombres = (dir, n) => { try { escribeJSON(path.join(dir, 'nombres.json'), n); } catch {} };   // atómico: un cierre a medias no borra los nombres
 
 // Comprueba la cabecera del fichero: que sea de verdad una imagen del tipo que dice su extensión
 function esImagen(buf, ext) {

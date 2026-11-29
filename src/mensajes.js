@@ -8,8 +8,13 @@ const { BrowserWindow, Notification } = require('electron');
 const fs = require('fs');
 const { siglaDeCurso } = require('./cursos');
 const { DRIVER } = require('./bbcompose');
+const SC = require('./sesion-campus');
 
 let cfg = null, st = vacio(), running = null, loginWin = null;
+// Generación del perfil: init() la sube y cierra las ventanas ocultas en curso. Lo que empezó con otro perfil se descarta
+// (antes las conversaciones de una persona podían acabar guardadas en el fichero de otra al cambiar de perfil a mitad de lectura)
+let gen = 0; const ocultas = new Set();
+const nuevaOculta = (c) => { const w = new BrowserWindow({ show: false, webPreferences: { partition: c.partition, contextIsolation: true, sandbox: true, nodeIntegration: false } }); ocultas.add(w); w.on('closed', () => ocultas.delete(w)); return w; };
 function vacio() { return { status: 'nunca', msg: 'Sin revisar todavía', lastCheck: null, cursos: [] }; }
 const save = () => { try { if (cfg && cfg.stateFile) fs.writeFileSync(cfg.stateFile, JSON.stringify(st)); } catch {} };
 const enCampus = (u) => !!cfg && !!cfg.campus && String(u).startsWith(cfg.campus + '/ultra/');
@@ -17,7 +22,10 @@ const sinLeerTotal = () => st.cursos.reduce((n, c) => n + (c.sinLeer || 0), 0);
 function state() { return { status: st.status, msg: st.msg, lastCheck: st.lastCheck, cursos: st.cursos, sinLeer: sinLeerTotal(), campus: cfg ? cfg.campus : '' }; }
 
 function init(ctx) {
+  gen++; for (const w of ocultas) { try { if (!w.isDestroyed()) w.destroy(); } catch {} } ocultas.clear(); hilosLeyendo.clear();
+  if (typeof redaccionCerrar === 'function') try { redaccionCerrar(); } catch {}
   cfg = ctx; st = vacio(); running = null;
+  try { if (ctx.partition) SC.protegeSesion(ctx.partition); } catch {}
   if (loginWin && !loginWin.isDestroyed()) loginWin.destroy();
   if (!ctx.activo) { st.status = 'no-aplica'; st.msg = 'Los mensajes privados solo están disponibles con un campus Blackboard'; return; }
   try { st = { ...st, ...JSON.parse(fs.readFileSync(ctx.stateFile, 'utf8')) }; } catch {}
@@ -69,21 +77,22 @@ function observar(win) {
   };
 }
 
-async function leer({ soloResumen, alCurso }) {
-  const win = new BrowserWindow({ show: false, webPreferences: { partition: cfg.partition, contextIsolation: true, sandbox: true, nodeIntegration: false } });
+async function leer({ soloResumen, alCurso }, cfg) {
+  const win = nuevaOculta(cfg);
   const ob = observar(win);
   try {
     const sinSesion = (ms) => ms > 8000 && !enCampus(win.webContents.getURL());   // Blackboard nos mandó a iniciar sesión
     win.loadURL(cfg.campus + '/ultra/messages').catch(() => {});
     const sum = await ob.esperar((u) => /\/messages\/summary\?/.test(u), 30000, sinSesion);
     if (!sum) return !enCampus(win.webContents.getURL()) ? { login: true } : { vacio: true };
-    const filas = (JSON.parse(sum.body).results || []).filter(c => c && c.courseId);
+    const filas = (JSON.parse(sum.body).results || []).filter(c => c && ID.test(String(c.courseId)));   // el id va en URL y en una expresión regular: solo «_123_1»
     const cursos = filas.map(c => ({ courseId: c.courseId, nombre: c.courseName || '', sigla: siglaDe(c.courseName), sinLeer: c.numUnreadMessages || 0, habilitado: c.isCourseMessagesEnabled !== false, conversaciones: [], hayMas: false, leido: false }));
     if (soloResumen) return { cursos };
     let i = 0;
     for (const c of cursos) {
       i++;
       if (alCurso) alCurso(`Leyendo mensajes ${i}/${cursos.length}: ${c.sigla}…`, null);
+      if (win.isDestroyed()) throw new Error('lectura cancelada');
       if (!c.habilitado) { c.leido = true; continue; }
       win.loadURL(`${cfg.campus}/ultra/courses/${c.courseId}/messages`).catch(() => {});
       const re = new RegExp('/learn/api/v1/courses/' + c.courseId.replace(/[^\w]/g, '.') + '/conversations(\\?|$)');
@@ -111,8 +120,8 @@ async function leer({ soloResumen, alCurso }) {
 // /learn/api/v1/courses/<curso>/conversations/<conversación>/messages (los mensajes) y .../participants (las personas).
 // OJO: abrir una conversación sin leer hace que Blackboard la marque como leída, igual que si la abres en el campus.
 const ID = /^_\d+_\d+$/;
-async function leerHilo(courseId, convId) {
-  const win = new BrowserWindow({ show: false, webPreferences: { partition: cfg.partition, contextIsolation: true, sandbox: true, nodeIntegration: false } });
+async function leerHilo(courseId, convId, cfg) {
+  const win = nuevaOculta(cfg);
   const ob = observar(win);
   try {
     const sinSesion = (ms) => ms > 8000 && !enCampus(win.webContents.getURL());
@@ -127,7 +136,7 @@ async function leerHilo(courseId, convId) {
     return { mensajes, participantes: (p.results || []).map(nombre).filter(Boolean), hayMas: !!(j.paging && j.paging.nextPage) };
   } finally { ob.soltar(); if (!win.isDestroyed()) win.destroy(); }
 }
-const hilosLeyendo = new Map();
+var hilosLeyendo = new Map();   // var: init() la vacía y puede ejecutarse antes de esta línea
 // hilo(curso, conversación, total): lo guardado si la conversación no ha cambiado (mismo nº de mensajes); si no, se lee de Blackboard
 async function hilo(courseId, convId, total, forzar) {
   if (!cfg || !cfg.activo || !cfg.campus) return { ok: false, msg: 'Mensajes no disponibles en este perfil' };
@@ -136,9 +145,12 @@ async function hilo(courseId, convId, total, forzar) {
   const g = st.hilos[convId];
   if (!forzar && g && g.mensajes && g.mensajes.length >= (total || 1)) return { ok: true, ...g, deCache: true };   // lo guardado vale mientras la conversación no tenga más mensajes
   const k = courseId + '/' + convId; if (hilosLeyendo.has(k)) return hilosLeyendo.get(k);
+  const g0 = gen, c0 = cfg, st0 = st;
   const pr = (async () => {
     try {
-      const r = await leerHilo(courseId, convId);
+      const r = await leerHilo(courseId, convId, c0);
+      if (g0 !== gen) return { ok: false, msg: 'Se cambió de perfil' };
+      const st = st0;
       if (r.login) return { ok: false, login: true, msg: 'Inicia sesión en Blackboard para abrir la conversación' };
       if (r.vacio) return { ok: false, msg: 'Blackboard no devolvió la conversación (¿cambió la página?)' };
       const h = { mensajes: r.mensajes, participantes: r.participantes, hayMas: r.hayMas, total: r.mensajes.length, leidoEn: new Date().toISOString() };
@@ -147,7 +159,7 @@ async function hilo(courseId, convId, total, forzar) {
       for (const c of st.cursos) if (c.courseId === courseId) for (const v of c.conversaciones) if (v.id === convId) { c.sinLeer = Math.max(0, (c.sinLeer || 0) - (v.sinLeer || 0)); v.sinLeer = 0; v.leido = true; }   // Blackboard la marca leída al abrirla
       save();
       return { ok: true, ...h };
-    } catch (e) { return { ok: false, msg: 'Error al abrir la conversación: ' + String(e.message || e).slice(0, 120) }; }
+    } catch (e) { if (g0 !== gen) return { ok: false, msg: 'Se cambió de perfil' }; return { ok: false, msg: 'Error al abrir la conversación: ' + String(e.message || e).slice(0, 120) }; }
   })().finally(() => hilosLeyendo.delete(k));
   hilosLeyendo.set(k, pr); return pr;
 }
@@ -159,7 +171,7 @@ const norm = (t) => String(t || '').normalize('NFC').replace(/\s+/g, ' ').trim()
 const dormir = (ms) => new Promise(r => setTimeout(r, ms));
 const js = (win, code) => win.webContents.executeJavaScript(code, true);
 const MAX_TEXTO = 5000, MAX_DEST = 30;
-function ventanaOculta() { return new BrowserWindow({ show: false, webPreferences: { partition: cfg.partition, contextIsolation: true, sandbox: true, nodeIntegration: false } }); }
+function ventanaOculta() { return nuevaOculta(cfg); }   // se cierra sola si se cambia de perfil
 
 // Abre la redacción del curso y espera a que el formulario esté listo. A veces Blackboard manda primero a «Actividad»: se reintenta.
 async function abrirRedaccion(win, courseId) {
@@ -265,17 +277,21 @@ function notificar(titulo, cuerpo, onClick) {
 async function check({ soloResumen, silencioso, onClick, onCambio } = {}) {
   if (!cfg || !cfg.activo || !cfg.campus) return state();
   if (running) return running;
-  running = (async () => {
+  const g = gen, c0 = cfg, st0 = st, vale = () => g === gen;
+  const p = (async () => {
+    const st = st0;   // el estado del perfil con el que empezó (init() pone uno nuevo al cambiar)
     const antes = new Map(st.cursos.map(c => [c.courseId, c]));
     try {
       const r = await leer({
         soloResumen,
         alCurso: (msg, curso) => {   // progreso: se enseña lo que ya se ha leído
+          if (!vale()) return;
           if (msg) st.msg = msg;
           if (curso) { const k = st.cursos.findIndex(x => x.courseId === curso.courseId); if (k >= 0) st.cursos[k] = curso; else st.cursos.push(curso); }
           if (onCambio) onCambio();
         },
-      });
+      }, c0);
+      if (!vale()) return state();
       st.lastCheck = new Date().toISOString();
       if (r.login) { st.status = 'login'; st.msg = 'Inicia sesión en Blackboard para ver tus mensajes'; return state(); }
       if (r.vacio) { st.status = 'vacio'; st.msg = 'Blackboard no devolvió el resumen de mensajes (¿cambió la página?)'; return state(); }
@@ -290,10 +306,10 @@ async function check({ soloResumen, silencioso, onClick, onCambio } = {}) {
       st.status = 'ok'; st.msg = sin ? `${sin} mensaje(s) sin leer en Blackboard` : 'Sin mensajes sin leer';
       if (subio.length && !silencioso) notificar('Blackboard: mensajes nuevos', subio.join('\n'), onClick);
       return state();
-    } catch (e) { st.status = 'error'; st.msg = 'Error al leer los mensajes: ' + String(e.message || e).slice(0, 120); return state(); }
-    finally { save(); }
-  })().finally(() => { running = null; });
-  return running;
+    } catch (e) { if (!vale()) return state(); st.status = 'error'; st.msg = 'Error al leer los mensajes: ' + String(e.message || e).slice(0, 120); return state(); }
+    finally { if (vale()) save(); }
+  })().finally(() => { if (running === p) running = null; });
+  running = p; return p;
 }
 
 // Ventana visible para iniciar sesión (la misma que Avisos); al cerrarla se vuelve a leer
@@ -303,7 +319,7 @@ function abrir(onClosed) {
   if (loginWin && !loginWin.isDestroyed()) { if (loginWin.isMinimized()) loginWin.restore(); loginWin.show(); loginWin.focus(); return { ok: true, yaAbierta: true }; }
   loginWin = new BrowserWindow({ width: 1100, height: 800, title: 'Blackboard', webPreferences: { partition: cfg.partition, contextIsolation: true, sandbox: true, nodeIntegration: false } });
   R.vigilaVentana(loginWin, 'mensajes');
-  loginWin.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) R.carga(loginWin, url, 'mensajes'); else R.aviso('mensajes', `ventana emergente bloqueada (no es https): ${R.limpiaUrl(url)}`); return { action: 'deny' }; });
+  const lw = loginWin; SC.manejaPopups(lw, cfg.campus, (url) => R.carga(lw, url, 'mensajes'), (url) => R.aviso('mensajes', `ventana emergente fuera de la app: ${R.limpiaUrl(url)}`));
   R.carga(loginWin, cfg.campus + '/ultra/messages', 'mensajes');
   loginWin.on('closed', () => { loginWin = null; if (onClosed) onClosed(); });
   return { ok: true };

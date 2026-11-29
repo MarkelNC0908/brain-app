@@ -27,6 +27,7 @@ function mensajes(pregunta, historial, frags) {
   return [{ role: 'system', content: SISTEMA }, ...prev, { role: 'user', content: `Fragmentos de mis apuntes:\n\n${ctx}\n\nPregunta: ${pregunta}` }];
 }
 
+let ESPERA_OLLAMA = 120000;   // ms; las pruebas lo bajan con _espera()
 const conTiempo = (ms) => { const c = new AbortController(); const t = setTimeout(() => c.abort(), ms); return { signal: c.signal, fin: () => clearTimeout(t) }; };
 async function estadoOllama() {
   const t = conTiempo(2500);
@@ -81,20 +82,23 @@ async function preguntar(d, notes, emite) {
   if (!frags.length) { const m = 'No está en tus apuntes: no he encontrado ningún fragmento que hable de eso' + (d.sigla ? ' en esta asignatura.' : '.'); emite({ id: d.id, t: 'chunk', txt: m }); return { ok: true, fuentes: [], sinContexto: true }; }
   const ctl = new AbortController(); activas.set(d.id, ctl);
   if (d.proveedor === 'gemini') { try { return await conGemini(d, mensajes(pregunta, hist, frags), fuentes, emite, ctl); } finally { activas.delete(d.id); } }
+  // Si Ollama se cuelga, la pregunta quedaba pendiente para siempre: se corta tras 120 s sin recibir nada (se reinicia con cada trozo)
+  let silencio = null, porTiempo = false; const vigila = () => { clearTimeout(silencio); silencio = setTimeout(() => { porTiempo = true; ctl.abort(); }, ESPERA_OLLAMA); };
+  const cortado = () => ({ ok: false, msg: `Ollama dejó de responder (${Math.round(ESPERA_OLLAMA / 1000)} s sin datos). Comprueba que sigue abierto y vuelve a intentarlo.` });
   try {
-    let r;
-    try { r = await fetch(BASE + '/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: ctl.signal, body: JSON.stringify({ model: modelo, stream: true, messages: mensajes(pregunta, hist, frags), options: { num_ctx: 8192, temperature: 0.2 } }) }); }
-    catch (e) { if (ctl.signal.aborted) return { ok: true, fuentes, cancelado: true }; return { ok: false, msg: 'Ollama no responde. Ábrelo (aplicación Ollama) y vuelve a intentarlo.' }; }
+    let r; vigila();
+    try { r = await F(BASE + '/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: ctl.signal, body: JSON.stringify({ model: modelo, stream: true, messages: mensajes(pregunta, hist, frags), options: { num_ctx: 8192, temperature: 0.2 } }) }); }
+    catch (e) { if (porTiempo) return cortado(); if (ctl.signal.aborted) return { ok: true, fuentes, cancelado: true }; return { ok: false, msg: 'Ollama no responde. Ábrelo (aplicación Ollama) y vuelve a intentarlo.' }; }
     if (!r.ok) {
       let m = ''; try { m = (await r.json()).error || ''; } catch {}
       return { ok: false, msg: /not found/i.test(m) ? `El modelo «${modelo}» no está descargado. En la Terminal: ollama pull ${modelo}` : 'Ollama devolvió un error' + (m ? ': ' + m : ' (HTTP ' + r.status + ')') };
     }
     const dec = new TextDecoder(); let resto = '', hubo = false;
     const linea = (l) => { if (!l.trim()) return; let j; try { j = JSON.parse(l); } catch { return; } if (j.error) throw new Error(j.error); const t = j.message && j.message.content; if (t) { hubo = true; emite({ id: d.id, t: 'chunk', txt: t }); } };
-    try { for await (const part of r.body) { resto += dec.decode(part, { stream: true }); const ls = resto.split('\n'); resto = ls.pop(); ls.forEach(linea); } linea(resto); }
-    catch (e) { if (ctl.signal.aborted) return { ok: true, fuentes, cancelado: true }; return { ok: false, msg: 'Se cortó la respuesta: ' + (e.message || e) }; }
+    try { for await (const part of r.body) { vigila(); resto += dec.decode(part, { stream: true }); const ls = resto.split('\n'); resto = ls.pop(); ls.forEach(linea); } linea(resto); }
+    catch (e) { if (porTiempo) return cortado(); if (ctl.signal.aborted) return { ok: true, fuentes, cancelado: true }; return { ok: false, msg: 'Se cortó la respuesta: ' + (e.message || e) }; }
     return hubo ? { ok: true, fuentes } : { ok: false, msg: 'El modelo no devolvió respuesta.' };
-  } finally { activas.delete(d.id); }
+  } finally { clearTimeout(silencio); activas.delete(d.id); }
 }
 
 // Gemini en streaming (SSE). Si el modelo está saturado (503) o hay demasiadas peticiones (429), reintenta con espera y, al final, con otro modelo.
@@ -174,11 +178,13 @@ async function completarGemini(modelo, sistema, usuario, json, signal) {
 }
 async function completarOllama(modelo, sistema, usuario, json) {
   const m = /^[\w.:\/-]{1,100}$/.test(modelo || '') ? modelo : DEFECTO;
+  const t = conTiempo(ESPERA_OLLAMA);   // sin límite, una tarea (test, resumen) se quedaba esperando para siempre si Ollama se colgaba
   try {
-    const r = await F(BASE + '/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: m, stream: false, ...(json ? { format: 'json' } : {}), messages: [{ role: 'system', content: sistema }, { role: 'user', content: usuario }], options: { num_ctx: 8192, temperature: 0.3 } }) });
+    const r = await F(BASE + '/api/chat', { method: 'POST', signal: t.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: m, stream: false, ...(json ? { format: 'json' } : {}), messages: [{ role: 'system', content: sistema }, { role: 'user', content: usuario }], options: { num_ctx: 8192, temperature: 0.3 } }) });
     if (!r.ok) { let e = ''; try { e = (await r.json()).error || ''; } catch {} return { ok: false, msg: /not found/i.test(e) ? `El modelo «${m}» no está descargado. En la Terminal: ollama pull ${m}` : 'Ollama devolvió un error' + (e ? ': ' + e : '') }; }
     const j = await r.json(), txt = j.message && j.message.content; return txt ? { ok: true, txt } : { ok: false, msg: 'El modelo no devolvió respuesta.' };
-  } catch { return { ok: false, msg: 'Ollama no responde. Ábrelo (aplicación Ollama) y vuelve a intentarlo.' }; }
+  } catch { return { ok: false, msg: t.signal.aborted ? `Ollama no respondió en ${Math.round(ESPERA_OLLAMA / 1000)} s.` : 'Ollama no responde. Ábrelo (aplicación Ollama) y vuelve a intentarlo.' }; }
+  finally { t.fin(); }
 }
 // d = { tipo: 'test'|'resumen'|'mensaje', texto, proveedor, modelo }. Devuelve { ok, tipo, preguntas | texto } o { ok:false, msg }
 async function tarea(d) {
@@ -189,4 +195,4 @@ async function tarea(d) {
   if (d.tipo === 'test') { const p = leeTest(r.txt); return p ? { ok: true, tipo: 'test', preguntas: p } : { ok: false, msg: 'La IA no devolvió un test válido. Inténtalo otra vez (los modelos pequeños fallan a veces).' }; }
   return { ok: true, tipo: d.tipo, texto: r.txt.trim().slice(0, 6000) };
 }
-module.exports = { init, tarea, _leeTest: leeTest, guardarClave, quitarClave, _fetch: (f) => { F = f || ((...a) => fetch(...a)); }, estado, preguntar, cancelar, _trocea: R.trocea, _busca: R.busca, _mensajes: mensajes, BASE, DEFECTO };
+module.exports = { init, tarea, _leeTest: leeTest, guardarClave, quitarClave, _fetch: (f) => { F = f || ((...a) => fetch(...a)); }, _espera: (ms) => { ESPERA_OLLAMA = ms || 120000; }, estado, preguntar, cancelar, _trocea: R.trocea, _busca: R.busca, _mensajes: mensajes, BASE, DEFECTO };

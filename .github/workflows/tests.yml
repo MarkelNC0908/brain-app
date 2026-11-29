@@ -1,6 +1,8 @@
 # Ejecuta las pruebas en cada subida y en cada pull request.
 # Las pruebas de pantalla usan el Brain de ejemplo de test/fixtures, así que corren aquí igual que en cualquier equipo.
 name: Pruebas
+# Un pull request desde una rama de este mismo repositorio ya se prueba con el «push» de esa rama: solo se repite para PR de forks
+# (antes cada subida a una PR ejecutaba todo dos veces).
 on:
   push:
   pull_request:
@@ -8,10 +10,13 @@ permissions:
   contents: read
 jobs:
   test:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false   # el token no se queda en .git/config (los scripts de npm ci no pueden leerlo)
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -20,14 +25,17 @@ jobs:
       - run: npm test
   # Arranca la app de verdad (Electron) en cada sistema, recorre las pantallas con el Brain de ejemplo y falla si hay errores.
   humo:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false   # el token no se queda en .git/config (los scripts de npm ci no pueden leerlo)
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm

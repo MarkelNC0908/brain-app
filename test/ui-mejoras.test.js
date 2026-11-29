@@ -40,6 +40,6 @@ const { arranca, sleep } = require('./harness.js');
   w.eval("(function(){ const c = buildCards().slice(0,6); c.forEach(x => { P.cards[x.id] = { b: 1, s: 1, next: Date.now() - 1000 }; }); })()"); t('pendientes', w.eval('repasoPendientes()') === 6);
   w.eval('showStudy()'); await sleep(200); t('botón repaso', /Repaso de hoy \(\d+\)/.test(tx('#doc')));
   w.eval('repasoHoy()'); await sleep(200); t('repaso arranca flashcards', /Tarjeta 1\/\d+/.test(tx('#doc')));
-  w.eval("programa(P.cards[buildCards()[0].id] = { b: 2 })"); t('programa 3 días', Math.abs(w.eval('P.cards[buildCards()[0].id].next') - w.eval('Date.now()') - 3 * 864e5) < 5000);
+  w.eval("programa(P.cards[buildCards()[0].id] = { b: 2 })"); t('programa 3 días', w.eval('P.cards[buildCards()[0].id].next') === w.eval('(() => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + 3); return d.getTime(); })()'));   // por día natural: a las 00:00 del tercer día
   console.log('errores finales:', errores.length, errores.slice(0, 4)); console.log('ok', ok, 'ko', ko); process.exit(0);
 })();

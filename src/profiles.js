@@ -6,20 +6,37 @@ const { app } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { escribeJSON, leeJSONInfo } = require('./jsonseguro');
 
 const file = () => path.join(app.getPath('userData'), 'profiles.json');
 let db = { profiles: [], last: null };
 
 const hashPin = (pin, salt) => crypto.scryptSync(String(pin), salt, 32).toString('hex');
-const guardar = () => { try { fs.writeFileSync(file(), JSON.stringify(db, null, 1)); } catch {} };
+// Escritura atómica (temporal + renombrar) y solo legible por el usuario: un cierre a medias ya no deja profiles.json roto
+let pendienteCopia = false;   // el fichero estaba dañado y no se pudo apartar una copia: se intenta antes de escribir encima
+const guardar = () => {
+  try {
+    if (pendienteCopia) { fs.copyFileSync(file(), file() + '.corrupto-' + new Date().toISOString().replace(/[:.]/g, '-')); pendienteCopia = false; }
+    escribeJSON(file(), db, { espacios: 1, mode: 0o600 });
+  } catch {}
+};
 const TIPOS = { blackboard: 'Blackboard', moodle: 'Moodle', canvas: 'Canvas', ical: 'Calendario iCal' };
 const tipoDe = (p) => (TIPOS[p.lms] ? p.lms : 'blackboard');   // los perfiles anteriores a esta versión son de Blackboard
 const vista = (p) => ({ id: p.id, name: p.name, vault: p.vault, campusUrl: p.campusUrl || '', dashboardUrl: p.dashboardUrl || '', hasPin: !!p.pin, lms: tipoDe(p), lmsNombre: TIPOS[tipoDe(p)], icalUrl: p.icalUrl || '', modo: tieneBrain(p.vault) ? 'brain' : 'carpeta' });
 const esDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
 const tieneBrain = (p) => esDir(path.join(p, '02-Asignaturas'));
+// ¿Dos rutas son la misma carpeta? Sigue enlaces (realpath) y, en Windows y macOS (sistemas de ficheros sin distinguir mayúsculas), compara en minúsculas
+function clavePath(p, plat = process.platform) {
+  let r = path.resolve(String(p || '')); try { r = fs.realpathSync.native(r); } catch {}
+  r = r.normalize('NFC').replace(/[\\/]+$/, '');
+  return plat === 'win32' || plat === 'darwin' ? r.toLowerCase() : r;
+}
+const mismaCarpeta = (a, b, plat) => clavePath(a, plat) === clavePath(b, plat);
 
 function cargar() {
-  try { db = JSON.parse(fs.readFileSync(file(), 'utf8')); if (!Array.isArray(db.profiles)) db = { profiles: [], last: null }; return; } catch {}
+  const r = leeJSONInfo(file(), null);
+  if (r.corrupto) { pendienteCopia = !r.copia; db = { profiles: [], last: null }; return; }   // dañado: se guarda una copia «.corrupto-<fecha>» y no se migra nada encima
+  if (r.datos) { db = r.datos && Array.isArray(r.datos.profiles) ? r.datos : { profiles: [], last: null }; return; }
   // Migración de la versión de un solo usuario: la carpeta que había en config.json pasa a ser el primer perfil.
   // El perfil «default» conserva la sesión de Blackboard y los ficheros de estado anteriores.
   try {
@@ -54,7 +71,7 @@ function validar(d, idActual) {
   const name = String(d.name || '').trim().slice(0, 40); if (!name) throw new Error('El perfil necesita un nombre');
   if (!d.vault || !esDir(d.vault)) throw new Error('La carpeta del Brain no existe');
   const vault = path.resolve(d.vault);
-  if (db.profiles.some(p => p.id !== idActual && path.resolve(p.vault) === vault)) throw new Error('Otro perfil ya usa esa carpeta');
+  if (db.profiles.some(p => p.id !== idActual && mismaCarpeta(p.vault, vault))) throw new Error('Otro perfil ya usa esa carpeta');
   const lms = TIPOS[d.lms] ? d.lms : 'blackboard', icalUrl = lms === 'ical' ? limpiaIcal(d.icalUrl) : '';
   if (lms === 'ical' && !icalUrl) throw new Error('Indica la dirección de tu calendario iCal');
   return { name, vault, lms, icalUrl, campusUrl: lms === 'ical' ? '' : limpiaCampus(d.campusUrl, lms === 'moodle'), dashboardUrl: limpiaWeb(d.dashboardUrl) };
@@ -84,4 +101,4 @@ function borrar(id, pin) {
 }
 const lista = () => db.profiles.map(vista);
 const marcarUltimo = (id) => { db.last = id; guardar(); };
-module.exports = { _esPaginaDeLogin: (u) => esPaginaDeLogin(new URL(u)), TIPOS, tipoDe, cargar, lista, buscar, datos, crear, editar, borrar, pinOk, marcarUltimo, vista, tieneBrain, esDir, ultimo: () => db.last };
+module.exports = { mismaCarpeta, _clavePath: clavePath, _esPaginaDeLogin: (u) => esPaginaDeLogin(new URL(u)), TIPOS, tipoDe, cargar, lista, buscar, datos, crear, editar, borrar, pinOk, marcarUltimo, vista, tieneBrain, esDir, ultimo: () => db.last };

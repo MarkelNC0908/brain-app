@@ -12,9 +12,12 @@ const norm = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 const clean = (s) => s.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, '$2$1').replace(/\*\*/g, '').replace(/`/g, '').trim();
 const read = (p) => { try { return fs.readFileSync(p, 'utf8'); } catch { return ''; } };
 
+// Valor de una línea «clave: valor» de la cabecera: si va entre comillas, hasta la comilla de cierre (un «#» dentro no es comentario);
+// si no, el comentario empieza en « #». Así «title: "Práctica C# avanzada"» ya no se corta en «Práctica C».
+const valorYaml = (v) => { v = String(v).trim(); const q = v.match(/^(["'])(.*)\1(?:\s+#.*)?$/); return q ? q[2] : v.replace(/\s+#.*$/, '').replace(/^["']|["']$/g, '').trim(); };
 function front(txt) {
-  const m = txt.match(/^---\r?\n([\s\S]*?)\r?\n---/); const o = {};
-  if (m) for (const l of m[1].split(/\r?\n/)) { const kv = l.match(/^([\w-]+):\s*(.*?)\s*(?:#.*)?$/); if (kv) o[kv[1]] = kv[2].replace(/^["']|["']$/g, ''); }
+  const m = String(txt).replace(/^\uFEFF/, '').match(/^---\r?\n([\s\S]*?)\r?\n---/); const o = {};   // sin el BOM que dejan algunos editores de Windows
+  if (m) for (const l of m[1].split(/\r?\n/)) { const kv = l.match(/^([\w-]+):\s*(.*)$/); if (kv) o[kv[1]] = valorYaml(kv[2]); }
   return o;
 }
 function section(txt, heading) {
@@ -25,20 +28,23 @@ function section(txt, heading) {
 }
 const num = (s) => parseFloat(s.replace(',', '.'));
 function grade(s) {
-  const m = s && s.match(/(\d+(?:[.,]\d+)?)\s*\/\s*(\d+(?:[.,]\d+)?)/);
+  const m = s && s.match(/(\d+(?:[.,]\d+)?)\s*(?:\/|\bsobre\b)\s*(\d+(?:[.,]\d+)?)/i);   // «8,5/10» o «8,5 sobre 10»
   return m ? { nota: num(m[1]), max: num(m[2]), texto: `${m[1]}/${m[2]}` } : null;
 }
 function keys(sigla, date, title) {
-  const t = norm(title), k = [`${sigla}|${date}|${t.replace(/\s*\(.*$/, '').slice(0, 14)}`];
+  // 14 primeras letras + todos los números del título (sin el paréntesis): «Test UD-7 parte 1» y «… parte 2» ya no se toman por la misma
+  const t = norm(title), sin = t.replace(/\s*\(.*$/, ''), k = [`${sigla}|${date}|${sin.slice(0, 14)}|${(sin.match(/\d+/g) || []).join('.')}`];
   const p = t.match(/practica\s*(\d+)/); if (p) k.push(`${sigla}|${date}|p${p[1]}${/defensa/.test(t) ? 'd' : ''}`);
   return k;
 }
 function estadoDeTexto(r) {
   const l = norm(r);
-  const g = grade(r.match(/calificad[oa]\s+(?:como\s+)?[^;.—]*/i) ? r.slice(r.search(/calificad[oa]/i)) : '');
+  const i = r.search(/calificad[oa]|corregid[oa]|\bnota\b/i), g = grade(i >= 0 ? r.slice(i) : '');
   if (g) return { col: 'done', g };
+  // la negación va primero: «no entregada» contiene «entregad»
+  if (/pendiente de entregar|sin entregar|por entregar|pendiente de entrega|\b(?:no|sin)\s+(?:se\s+)?(?:ha\s+)?(?:entregad|enviad|completad|present)/.test(l)) return { col: 'todo', g: null };
   if (/calificad[oa] como completa|completa\b/.test(l) && !/incompleta/.test(l)) return { col: 'done', g: null };
-  if (/pendiente de entregar|sin entregar|por entregar|pendiente de entrega/.test(l)) return { col: 'todo', g: null };
+  if (/\b(?:calificad|corregid)[oa]s?\b|\bnota\s+\d/.test(l) && !/sin calificar|sin corregir|pendiente de (?:calificar|correccion|corregir)/.test(l)) return { col: 'done', g: null };   // corregida aunque la nota no venga en formato N/M
   if (/entregad|completad/.test(l)) return { col: 'sent', g: null };
   return { col: 'todo', g: null };
 }
@@ -46,7 +52,7 @@ function estadoDeTexto(r) {
 // ---- Lectura flexible: no hace falta seguir el formato de un Brain concreto ----
 // Fechas ISO (2026-11-22, con hora opcional) o dd/mm/aaaa, dd-mm-aaaa, dd.mm.aaaa
 function extraeFecha(l) {
-  const ok = (y, m, d) => +m >= 1 && +m <= 12 && +d >= 1 && +d <= 31;
+  const ok = (y, m, d) => { const x = new Date(+y, +m - 1, +d); return x.getFullYear() === +y && x.getMonth() === +m - 1 && x.getDate() === +d; };   // descarta 2026-02-31
   let m = l.match(/(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{1,2}:\d{2}))?/);
   if (m && ok(m[1], m[2], m[3])) return { iso: `${m[1]}-${m[2]}-${m[3]}`, hora: m[4] || '', resto: l.replace(m[0], ' '), pos: m.index };
   m = l.match(/\b(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})\b(?:\s+(\d{1,2}:\d{2}))?/);
@@ -114,7 +120,8 @@ function build(vault, hoy, io) {
         const head = rest.split(/\s+[—→]\s+/)[0].split(';')[0].replace(/\s*\((?:publicad|visto)[^)]*\)?/i, '').trim();
         const { col, g } = estadoDeTexto(rest);
         const pts = (head.match(/\((\d+)\s*(?:pts?|puntos)\b/i) || [])[1];
-        const titulo = head.replace(/\s*\((\d+)\s*(?:pts?|puntos)[^)]*\)/i, '').trim();
+        let titulo = head.replace(/\s*\((\d+)\s*(?:pts?|puntos)[^)]*\)?/i, '').trim();
+    if ((titulo.match(/\(/g) || []).length > (titulo.match(/\)/g) || []).length) titulo = titulo.replace(/\s*\([^)]*$/, '').trim() || titulo + ')';   // «Trabajo 4 (pendiente» → «Trabajo 4»
         if (esInformativa(titulo)) continue;   // «- NC, 2026-11-16: el usuario descargó material…» es un dato, no una entrega
         const plural = /completados|entregados/.test(norm(rest)) && /,| y /.test(titulo);
         for (const n of (plural ? titulo.split(/,\s*|\s+y\s+/).filter(Boolean) : [titulo])) poner(n, m[2], m[3], col, g, pts ? +pts : null);
@@ -139,7 +146,7 @@ function build(vault, hoy, io) {
     return { sigla: S, nombre: tit || S, apuntes: n, palabras, verificados: ver, supuestos: sup, pendientes: pen, actualizado: act || null, ficha: !!fichaTxt };
   });
   items.sort((a, b) => (a.fecha || '9999') < (b.fecha || '9999') ? -1 : 1);
-  items.forEach((it, i) => { it.id = i + 1; it.vencida = it.col === 'todo' && it.fecha && it.fecha < hoy; });
+  items.forEach((it, i) => { it.id = i + 1; it.vencida = (it.col === 'todo' || it.col === 'doing') && !!it.fecha && it.fecha < hoy; });
 
   const asig = SIG.map(s => {
     const S = s.toUpperCase(), a = items.filter(i => i.sigla === S);
@@ -173,11 +180,11 @@ function move(vault, card, col, nota, hoy, opts) {
   if (!/^[a-z0-9_-]{1,12}$/.test(s) || !base) throw new Error('Asignatura no válida');
   if (!STATUS[col]) throw new Error('Columna no válida');
   if (nota && !/^\d+(?:[.,]\d+)?\/\d+(?:[.,]\d+)?$/.test(nota)) throw new Error('La nota debe tener formato 8,5/10');
-  const titulo = String(card.titulo || '').slice(0, 160), fecha = /^\d{4}-\d{2}-\d{2}$/.test(card.fecha || '') ? card.fecha : '';
+  const titulo = String(card.titulo || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 160), fecha = /^\d{4}-\d{2}-\d{2}$/.test(card.fecha || '') ? card.fecha : '';
   if (!titulo) throw new Error('Tarjeta sin título');
   let notePath, created = false;
-  const m = String(card.fuente || '').match(new RegExp('^' + s + '/entregas/([\\w.-]+\\.md)$'));
-  if (m) {
+  const m = String(card.fuente || '').match(new RegExp('^' + s + '/entregas/([^/\\\\]+\\.md)$'));   // también «práctica final.md»
+  if (m && m[1] === path.basename(m[1]) && !m[1].startsWith('..')) {
     notePath = path.join(base, 'entregas', m[1]);
     if (!fs.existsSync(notePath)) throw new Error('No existe la nota de la entrega');
   } else {
@@ -190,9 +197,10 @@ function move(vault, card, col, nota, hoy, opts) {
     created = true;
   }
   const kv = { status: STATUS[col], updated: hoy }; if (col === 'done' && nota) kv.grade = nota;
-  fs.writeFileSync(notePath, setFront(fs.readFileSync(notePath, 'utf8'), kv));
+  const notaTxt = fs.readFileSync(notePath, 'utf8'), eolN = /\r\n/.test(notaTxt) ? '\r\n' : '\n';   // se respeta el fin de línea (CRLF en Windows) para no reescribir el fichero entero
+  fs.writeFileSync(notePath, setFront(notaTxt.replace(/\r\n/g, '\n'), kv).replace(/\n/g, eolN));
   // Ficha: registro de cambios y marca de estado actual en su línea (para que no se contradigan)
-  const fp = path.join(base, s + '.md'); let ficha = read(fp);
+  const fp = path.join(base, s + '.md'); let ficha = read(fp); const eolF = /\r\n/.test(ficha) ? '\r\n' : '\n'; ficha = ficha.replace(/\r\n/g, '\n');
   if (ficha) {
     const nn = path.basename(notePath, '.md'), tag = `«${titulo.slice(0, 40)}»`;
     const marca = ` → estado de ${tag}: ${COLNAME[col]}${col === 'done' && nota ? ' ' + nota : ''} (cambiado desde la app, ${hoy}; nota [[${nn}]])`;
@@ -208,7 +216,7 @@ function move(vault, card, col, nota, hoy, opts) {
     ficha = lines.join('\n');
     const regLinea = `- ${hoy} ${tag} ${opts && opts.creada ? 'añadida en' : 'movida a'} ${COLNAME[col]} desde la app Brain${col === 'done' && nota ? ' (nota ' + nota + ')' : ''}\n`;
     ficha = /^## Registro de cambios\r?\n/m.test(ficha) ? ficha.replace(/^## Registro de cambios\r?\n/m, (h) => h + regLinea) : ficha.replace(/\s*$/, '\n\n## Registro de cambios\n' + regLinea);   // si la ficha aún no tiene la sección, se crea
-    fs.writeFileSync(fp, ficha); 
+    fs.writeFileSync(fp, ficha.replace(/\n/g, eolF));
   }
   return { ok: true, nota: path.relative(vault, notePath), created };
 }

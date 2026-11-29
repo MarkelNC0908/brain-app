@@ -7,7 +7,9 @@ const RESP = (() => {
   const norm = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
   const STOP = new Set('que como cual cuales cuando donde quien para por con sin los las del una uno unos unas este esta esto estos estas ese esa eso son ser hay mas muy pero sobre entre desde hasta tambien puede pueden hacer segun tiene tienen cada todo todos toda todas dime explica explicame defineme definicion'.split(' '));
   const stem = (t) => (t.length > 5 ? t.slice(0, 5) : t);
-  const toks = (s) => norm(s).replace(/[^a-z0-9]+/g, ' ').split(' ').filter(t => t.length > 2 && !STOP.has(t)).map(stem);
+  // Palabras de 3 letras o más; las de 2 solo si son siglas (AD, IP, OS, DB) o llevan cifras, que en apuntes técnicos sí importan
+  const sigla2 = (w) => /^[A-Z]{2}$/.test(w) || /^(?=.*\d)[A-Za-z0-9]{2}$/.test(w);
+  const toks = (s) => String(s || '').split(/[^\p{L}\p{N}]+/u).flatMap(w => { const n = norm(w).replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(Boolean); return n.length === 1 && n[0].length === 2 && sigla2(w) ? n : n.filter(t => t.length > 2); }).filter(t => !STOP.has(t)).map(stem);
   const limpia = (t) => String(t).replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, '$2$1').replace(/\*\*|__|`/g, '').replace(/\s*\[(verificado|pendiente|supuesto)\]/gi, '').trim();
   const etiqueta = (l) => ((String(l).match(/\[(verificado|supuesto|pendiente)\]\s*$/i) || [])[1] || '').toLowerCase();
   const tituloDe = (n) => String(n.title || n.base || '').replace(/^[A-Z]+ · /, '');
@@ -75,7 +77,7 @@ const RESP = (() => {
   // Trozos de texto con las palabras de la pregunta marcadas: [{t, m}]
   function resalta(texto, consulta) {
     const Q = new Set(toks(consulta)), out = [];
-    for (const p of String(texto).split(/(\p{L}[\p{L}\p{N}]*)/u)) { if (!p) continue; const m = /^\p{L}/u.test(p) && Q.has(stem(norm(p).replace(/[^a-z0-9]/g, ''))) && norm(p).length > 2; out.push({ t: p, m: !!m }); }
+    for (const p of String(texto).split(/(\p{L}[\p{L}\p{N}]*)/u)) { if (!p) continue; const m = /^\p{L}/u.test(p) && Q.has(stem(norm(p).replace(/[^a-z0-9]/g, ''))) && (norm(p).length > 2 || sigla2(p)); out.push({ t: p, m: !!m }); }
     return out;
   }
   // Todo junto: { defs, frags } (frags con su extracto ya calculado)

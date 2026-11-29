@@ -96,11 +96,14 @@ function render(body) {
     const n = resolve(t), label = (a || t).replace(/[\[\]]/g, '');
     return n ? `[${label}](#n/${encodeURIComponent(n.path)})` : `[${label}](#roto)`;
   });
-  return DOMPurify.sanitize(marked.parse(md, { gfm: true }));
+  // Sin formularios, mapas de imagen ni estilos: un apunte (o una respuesta de la IA guardada como apunte) no puede navegar la ventana ni taparla
+  return DOMPurify.sanitize(marked.parse(md, { gfm: true }), { FORBID_TAGS: ['form', 'button', 'textarea', 'select', 'style', 'map', 'area', 'iframe', 'object', 'embed'], FORBID_ATTR: ['style', 'formaction', 'action'] });
 }
 
+// Aviso breve abajo a la derecha (no bloquea ni roba el foco)
+function toast(t, ms = 4000) { const d = el('div', 'toast', t); d.setAttribute('role', 'status'); document.body.append(d); setTimeout(() => d.remove(), ms); }
 function show(p) {
-  const n = byPath.get(p); if (!n) return home();
+  const n = byPath.get(p); if (!n) { if (typeof toast === 'function') toast('Ese apunte ya no existe (se movió o se borró).'); return home(); }
   view = 'notes';
   current = p; $('#crumb').textContent = `${NOMBRES[sigOf(n)] || sigOf(n)}  ›  ${short(n)}`; btns(); markOn(); doc.replaceChildren();
   const m = el('div', 'meta');
@@ -119,7 +122,13 @@ function show(p) {
 doc.addEventListener('click', (e) => {
   const a = e.target.closest('a'); if (!a || a.classList.contains('it')) return; e.preventDefault();
   const h = a.getAttribute('href') || '';
-  if (h.startsWith('#n/')) go(decodeURIComponent(h.slice(3))); else if (/^https?:\/\//i.test(h)) window.brain.external(h);
+  if (h.startsWith('#n/')) go(decodeURIComponent(h.slice(3)));
+  else if (/^https?:\/\//i.test(h)) window.brain.external(h);
+  else if (h.length > 1 && h[0] === '#') {   // enlace a un apartado del mismo apunte: [ver](#apartado)
+    const id = decodeURIComponent(h.slice(1)), slug = (t) => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-');
+    const dest = (window.CSS && CSS.escape ? doc.querySelector('#' + CSS.escape(id)) : null) || [...doc.querySelectorAll('h1,h2,h3,h4,h5,h6')].find(x => slug(x.textContent) === slug(id));
+    if (dest) dest.scrollIntoView({ block: 'start' });
+  }
 });
 
 function subject(s) {
@@ -165,6 +174,12 @@ q.addEventListener('keydown', (e) => { if (e.key === 'Escape') { q.value = ''; b
 $('#hbtn').onclick = () => { if (q.value) { q.value = ''; buildTree(); } home(); };   // Inicio: pantalla principal con las asignaturas
 $('#back').onclick = () => nav(-1); $('#fwd').onclick = () => nav(1);
 window.brain.onChanged(() => { load(true); refreshStatus(); });
+// Windows y Linux: Ctrl+J (terminal) y Ctrl+R (recargar índice) los atiende la ventana, salvo con el foco en la terminal (allí son teclas del shell)
+if (!/darwin/.test((window.brain && window.brain.platform) || 'darwin')) document.addEventListener('keydown', (e) => {
+  if (!e.ctrlKey || e.shiftKey || e.altKey || e.metaKey || (e.target && e.target.closest && e.target.closest('.xterm'))) return;
+  const k = String(e.key).toLowerCase();
+  if (k === 'j') { e.preventDefault(); toggleTerm(); } else if (k === 'r') { e.preventDefault(); load(true); refreshStatus(); }
+});
 window.brain.onSearch(() => { if (typeof paleta === 'function') paleta(); else { q.focus(); q.select(); } });   // Cmd/Ctrl+K (atajo del menú): paleta de búsqueda global
 
 // ---- LED de sincronización con GitHub ----
@@ -188,8 +203,9 @@ async function refreshStatus() {
   } catch (e) { setLed('err', 'Error al comprobar'); } finally { busy = false; }
 }
 async function doSync() {
-  setLed('busy', 'Sincronizando…'); busy = true; const r = await window.brain.sync(); busy = false;
-  if (!r.ok) ledErr(r); else await refreshStatus();
+  if (busy) return; setLed('busy', 'Sincronizando…'); busy = true; const sb = $('#syncbtn'); if (sb) sb.disabled = true;
+  let r; try { r = await window.brain.sync(); } catch (e) { r = { ok: false, msg: String(e && e.message || e) }; } finally { busy = false; if (sb) sb.disabled = false; }
+  if (!r || !r.ok) ledErr(r || { msg: 'Sin respuesta' }); else await refreshStatus();
 }
 window.brain.onSyncStart(() => { busy = true; setLed('busy', 'Sincronizando…'); });
 window.brain.onSyncDone((r) => { busy = false; r.ok ? refreshStatus() : ledErr(r); });
@@ -223,16 +239,17 @@ mGo.onclick = async () => {
 // ---- Publicar apuntes (commit + push solo de apuntes/*.md) ----
 const pm = $('#pmodal'), pList = $('#p-list'), pGo = $('#p-go'), pRes = $('#p-res');
 async function openPush() {
-  pm.hidden = false; pRes.style.color = ''; pRes.textContent = 'Buscando cambios…'; pList.replaceChildren(); pGo.disabled = true; $('#p-msg').value = '';
-  const r = await window.brain.pushPreview();
-  if (!r.ok) { pRes.textContent = 'Error: ' + r.msg; return; }
+  pm.hidden = false; pRes.classList.remove('err'); pRes.textContent = 'Buscando cambios…'; pList.replaceChildren(); pGo.disabled = true; $('#p-msg').value = '';
+  let r; try { r = await window.brain.pushPreview(); } catch (e) { r = { ok: false, msg: String(e && e.message || e) }; }
+  if (!r || !r.ok) { pRes.textContent = 'Error: ' + ((r && r.msg) || 'sin respuesta'); pRes.classList.add('err'); return; }
   if (!r.files.length) { pRes.textContent = 'No hay apuntes nuevos ni modificados.'; return; }
   pList.replaceChildren(...r.files.map(f => el('li', f.warn ? 'w' : null, `${f.status} · ${f.path.replace('02-Asignaturas/', '')}${f.warn ? '  ⚠ parece contener una clave o contraseña' : ''}`)));
   pRes.textContent = r.files.some(f => f.warn) ? 'Posibles credenciales: no publiques datos sensibles.' : ''; pGo.disabled = false;
 }
 pGo.onclick = async () => {
-  pGo.disabled = true; pRes.textContent = 'Publicando…'; const r = await window.brain.pushDo($('#p-msg').value);
-  pRes.textContent = r.msg; pRes.style.color = r.ok ? '' : '#ff453a'; refreshStatus();
+  pGo.disabled = true; pRes.textContent = 'Publicando…';
+  let r; try { r = await window.brain.pushDo($('#p-msg').value); } catch (e) { r = { ok: false, msg: String(e && e.message || e) }; }
+  pRes.textContent = r.msg; pRes.classList.toggle('err', !r.ok); if (!r.ok) pGo.disabled = false; refreshStatus();
 };
 $('#pushbtn').onclick = openPush; $('#p-cancel').onclick = () => { pm.hidden = true; };
 window.brain.onPushRequest(openPush);
@@ -245,7 +262,7 @@ const STALE_DAYS = 7;   // si el Brain no se actualiza en más de 7 días, el LE
 const COLS = [['todo', 'Por hacer'], ['doing', 'En curso'], ['sent', 'Entregado'], ['done', 'Corregido']];
 let dashFilter = 'ALL', dashMsg = null;
 const fdate = (d) => d ? new Date(d + 'T00:00').toLocaleDateString('es-ES', { day: 'numeric', month: 'short' }) : 'sin fecha';
-async function loadDash() { try { dash = await window.brain.dashData(); } catch (e) { dash = { error: String(e) }; } updateBell(); if (view === 'dash') drawDash(); else if (view === 'avisos') drawAvisos(); else if (view === 'horario') drawHorario(); else if (view === 'notas') drawNotas(); }
+async function loadDash() { try { dash = await window.brain.dashData(); } catch (e) { dash = { error: String(e) }; } updateBell(); if (view === 'dash') drawDash(); else if (view === 'avisos') drawAvisos(); else if (view === 'horario') drawHorario(); else if (view === 'notas') drawNotas(); else if (view === 'plan' && typeof drawPlan === 'function') drawPlan(); }
 async function loadBB() { try { bb = await window.brain.bbState(); } catch { bb = null; } updateBell(); if (view === 'dash') drawDash(); else if (view === 'avisos') drawAvisos(); else if (view === 'ajustes') pintaSesion(); if (typeof hoyToca === 'function') hoyToca(true); }
 const diasHasta = (f) => Math.round((new Date(f + 'T00:00') - new Date(dash.hoy + 'T00:00')) / 864e5);
 const cercanas = () => dash && dash.items ? dash.items.filter(i => (i.col === 'todo' || i.col === 'doing') && i.fecha && diasHasta(i.fecha) >= 0 && diasHasta(i.fecha) <= 7) : [];
@@ -294,7 +311,7 @@ function drawAvisos() {
   for (const i of prox) { const d = diasHasta(i.fecha), r = el('div', 'avrow' + (d <= 3 ? ' hot' : '') + (avNuevos.has(kAviso(i)) ? ' nw' : '')); r.append(el('span', 'd', d === 0 ? 'HOY' : d === 1 ? 'mañana' : `en ${d} días`), el('span', null, `${i.sigla} · ${i.titulo}`)); box.append(r); }
   const h = el('div', 'bbhead'), cls = !bb ? 'busy' : bb.status === 'ok' ? 'ok' : bb.status === 'login' || bb.status === 'nunca' || bb.status === 'sin-campus' ? 'warn' : 'err';
   h.append(el('i', 'led ' + cls), el('b', null, campusNombre()), document.createTextNode(bb ? `${bb.msg}${bb.lastCheck ? ' · revisado ' + new Date(bb.lastCheck).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }) : ''}` : 'Cargando…'));
-  const b1 = el('button', null, 'Revisar ahora'); b1.onclick = async () => { b1.disabled = true; b1.textContent = 'Revisando…'; await window.brain.bbCheck(); loadBB(); };
+  const b1 = el('button', null, 'Revisar ahora'); b1.onclick = async () => { b1.disabled = true; b1.textContent = 'Revisando…'; try { await window.brain.bbCheck(); } catch {} loadBB(); };
   const sinCampus = bb && bb.status === 'sin-campus';
   const b2 = el('button', null, sinCampus ? (esIcal() ? 'Añadir dirección del calendario' : 'Añadir URL del campus') : bb && bb.status === 'ok' ? 'Abrir ' + campusNombre() : 'Iniciar sesión (⚙ Ajustes)'); b2.onclick = () => (sinCampus && typeof editarPerfil === 'function' ? editarPerfil() : bb && bb.status === 'ok' ? window.brain.bbLogin() : showAjustes());
   const b4 = el('button', null, '⬇ Ingestar novedades…'); b4.onclick = abrirIngesta;
@@ -375,7 +392,7 @@ function drawDash() {
     board.append(cm);
   }
   doc.append(board);
-  const f = el('div', 'dfoot'); f.append(document.createTextNode(`Calculado ${new Date(dash.generado).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })}. Nota media = media simple de las notas con puntuación x/10. Las prácticas futuras de BRS salen del calendario de su ficha. Arrastra una tarjeta a otra columna para cambiar su estado: se guarda en el Brain (nota de entregas y ficha). `));
+  const f = el('div', 'dfoot'); f.append(document.createTextNode(`Calculado ${new Date(dash.generado).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })}. Nota media = media simple de las notas con puntuación x/10. Las prácticas futuras salen del calendario de cada ficha. Arrastra una tarjeta a otra columna para cambiar su estado: se guarda en el Brain (nota de entregas y ficha). `));
   if (dashUrl()) { const a = el('a', null, 'Versión web ↗'); a.onclick = () => window.brain.external(dashUrl()); f.append(a); }
   doc.append(f);
   doc.scrollTop = keep;
@@ -490,7 +507,7 @@ async function loadMsgs() {
   updateMsgBtn(); if (view === 'mensajes') redibujaMsgsFondo();
 }
 async function refrescaMsgs() {
-  if (msgLeyendo) return; msgLeyendo = true; redibujaMsgsFondo();
+  if (msgLeyendo) return; msgLeyendo = true; if (view === 'mensajes') redibujaMsgsFondo();
   try { const r = await window.brain.mensajesCheck(); if (r && r.status) msgs = r; } catch {}
   msgLeyendo = false; updateMsgBtn(); if (view === 'mensajes') redibujaMsgsFondo();
 }
@@ -498,7 +515,7 @@ function showMensajes(push = true) {
   view = 'mensajes'; current = null; msgHilo = null;   // un mensaje a medias NO se descarta al salir y volver (ni al pulsar la notificación): se cierra con «Cancelar» o «Volver a Mensajes»
   if (push && hist[hp] !== '@mensajes') { hist = hist.slice(0, hp + 1); hist.push('@mensajes'); hp = hist.length - 1; }
   $('#crumb').textContent = 'Mensajes'; btns(); markOn(); drawMensajes();
-  loadMsgs().then(() => { if (msgs && !['no-aplica', 'sin-campus', 'login'].includes(msgs.status) && (!msgs.lastCheck || Date.now() - new Date(msgs.lastCheck) > 5 * 60000)) refrescaMsgs(); });   // al abrir: lo guardado al instante y, si tiene más de 5 min, se vuelve a leer
+  loadMsgs().then(() => { if (view === 'mensajes' && msgs && !['no-aplica', 'sin-campus', 'login'].includes(msgs.status) && (!msgs.lastCheck || Date.now() - new Date(msgs.lastCheck) > 5 * 60000)) refrescaMsgs(); });   // al abrir: lo guardado al instante y, si tiene más de 5 min, se vuelve a leer
 }
 function drawMensajes() {
   if (msgNuevo && msgs) return drawNuevo();
@@ -578,6 +595,7 @@ const cursosMsg = () => (msgs && msgs.cursos ? msgs.cursos.filter(c => c.habilit
 const nombreCursoMsg = (c) => NOMBRES[c.sigla.toLowerCase()] || (c.nombre || '').replace(/\s*\([^)]*\)\s*$/, '') || c.sigla;
 function abrirNuevo(courseId) {
   const cs = cursosMsg(); if (!cs.length) return;
+  if (msgNuevo && (msgNuevo.fase === 'enviando' || ((msgNuevo.texto || '').trim() || msgNuevo.dest.length) && !confirm('Tienes un mensaje a medias. ¿Descartarlo y empezar otro?'))) { msgHilo = null; drawMensajes(); return; }   // no se pisa un mensaje a medias ni uno que se está enviando
   msgHilo = null; msgNuevo = { courseId: (courseId && cs.some(c => c.courseId === courseId)) ? courseId : cs[0].courseId, dest: [], texto: '', copia: false, fase: 'editar' }; drawMensajes();
 }
 function cierraNuevo() { msgNuevo = null; if (typeof borraBorrador === 'function') borraBorrador(); try { window.brain.mensajesCerrarRedaccion(); } catch {} drawMensajes(); }
@@ -585,7 +603,7 @@ function drawNuevo() {
   const keep = doc.scrollTop, N = msgNuevo; doc.replaceChildren(); $('#crumb').textContent = 'Mensajes';
   const head = el('div', 'dh'); head.append(el('h1', null, 'Nuevo mensaje')); doc.append(head);
   const cur = cursosMsg().find(c => c.courseId === N.courseId) || cursosMsg()[0];
-  const bar = el('div', 'bbhead'), back = el('button', null, '‹ Volver a Mensajes'); back.onclick = cierraNuevo; bar.append(back, el('b', null, nombreCursoMsg(cur))); doc.append(bar);
+  const bar = el('div', 'bbhead'), back = el('button', null, '‹ Volver a Mensajes'); back.onclick = cierraNuevo; back.disabled = N.fase === 'enviando'; bar.append(back, el('b', null, nombreCursoMsg(cur))); doc.append(bar);   // mientras se envía no se puede salir: el resultado se perdería
   const box = el('div', 'msg-new');
   if (N.fase === 'enviando') { box.append(el('p', null, 'Enviando el mensaje por Blackboard… puede tardar unos segundos. No cierres la app.')); doc.append(box); return; }
   if (N.fase === 'hecho') {
@@ -611,14 +629,15 @@ function drawNuevo() {
     b2.onclick = async () => {
       b2.disabled = b1.disabled = true; N.fase = 'enviando'; drawMensajes();
       let r; try { r = await window.brain.mensajesEnviar({ courseId: N.courseId, destinatarios: N.dest.map(d => ({ id: d.id, nombre: d.nombre })), texto: N.texto, copia: N.copia }); } catch (e) { r = { ok: false, enviado: 'desconocido', msg: 'Error: ' + String(e.message || e) + '. Comprueba en Blackboard antes de volver a enviarlo.' }; }
-      if (!msgNuevo) return; N.fase = 'hecho'; N.res = r || { ok: false, enviado: false, msg: 'Sin respuesta' }; if (r && r.ok && r.enviado !== false && typeof borraBorrador === 'function') borraBorrador();   // enviado (o no confirmado): el borrador ya no debe reaparecer; si no se envió, se conserva
+      if (msgNuevo !== N) { if (typeof toast === 'function') toast(r && r.ok && r.enviado === true ? '✓ Mensaje enviado' : 'El mensaje no se pudo confirmar: compruébalo en Blackboard'); return; }
+      N.fase = 'hecho'; N.res = r || { ok: false, enviado: false, msg: 'Sin respuesta' }; if (r && r.ok && r.enviado !== false && typeof borraBorrador === 'function') borraBorrador();   // enviado (o no confirmado): el borrador ya no debe reaparecer; si no se envió, se conserva
       drawMensajes();
     };
     row.append(b1, b2); box.append(row); doc.append(box); return;
   }
   // fase 'editar'
   const sel = el('select'); for (const c of cursosMsg()) { const o = el('option', null, nombreCursoMsg(c)); o.value = c.courseId; if (c.courseId === N.courseId) o.selected = true; sel.append(o); }
-  sel.onchange = () => { N.courseId = sel.value; N.dest = []; try { window.brain.mensajesCerrarRedaccion(); } catch {} drawMensajes(); };
+  sel.onchange = () => { N.courseId = sel.value; N.dest = []; N.ultimos = []; N.busqueda = ''; try { window.brain.mensajesCerrarRedaccion(); } catch {} drawMensajes(); };
   box.append(el('label', 'msg-lbl', 'Asignatura'), sel, el('label', 'msg-lbl', 'Para'));
   const chips = el('div', 'msg-chips'), res = el('div', 'msg-resl'), q = el('input'), estado = el('div', 'dsub');
   const pintaChips = () => { chips.replaceChildren(); if (!N.dest.length) chips.append(el('span', 'dsub', 'Nadie todavía: busca por nombre o apellidos.')); for (const d of N.dest) { const c = el('span', 'msg-chip', d.nombre + (d.rol ? ' · ' + d.rol : '')), x = el('button', null, '✕'); x.title = 'Quitar'; x.onclick = () => { N.dest = N.dest.filter(y => y.id !== d.id); pintaChips(); pintaBoton(); pintaRes(N.ultimos || []); }; c.append(x); chips.append(c); } };
@@ -667,7 +686,7 @@ async function abrirIngesta() {
   if (ing && (ing.fase === 'leyendo' || ing.fase === 'aplicando')) return;
   ing = { fase: 'leyendo', msg: `Leyendo ${campusNombre()} (cursos, ficheros, calificaciones y plazos)… puede tardar un minuto.`, sel: new Set(), bajados: [] };
   drawAvisos(); scrollIng();
-  const r = await window.brain.bbiScan(); if (!ing) return; ing.r = r;
+  let r; try { r = await window.brain.bbiScan(); } catch (e) { r = { ok: false, msg: String(e && e.message || e) }; } if (!ing) return; ing.r = r = r || { ok: false, msg: 'sin respuesta' };
   if (!r.ok) { ing.fase = 'error'; ing.msg = r.login ? `Hace falta iniciar sesión en ${campusNombre()} (⚙ Ajustes → Sesión del campus).` : `No se pudo leer ${campusNombre()}: ` + r.msg; }
   else {
     ing.fase = 'lista';
@@ -725,7 +744,7 @@ function ingPanel() {
 async function aplicaIngesta() {
   const ff = [...ing.sel].filter(k => k[0] === 'f').map(k => k.slice(2)), cc = [...ing.sel].filter(k => k[0] === 'c').map(k => k.slice(2));
   ing.fase = 'aplicando'; ing.msg = 'Aplicando…'; ing.prog = null; drawAvisos();
-  const r = await window.brain.bbiApply(ff, cc, []); if (!ing) return;
+  let r; try { r = await window.brain.bbiApply(ff, cc, []); } catch (e) { r = { ok: false, msg: String(e && e.message || e) }; } if (!ing) return; r = r || { ok: false, msg: 'sin respuesta' };
   if (!r.ok) { ing.fase = 'error'; ing.msg = r.login ? `La sesión de ${campusNombre()} caducó: inicia sesión de nuevo.` : 'Error: ' + (r.msg || ''); }
   else {
     ing.fase = 'hecho'; ing.bajados = r.descargados;
@@ -895,7 +914,7 @@ function drawPreguntar() {
   const f = el('div', 'rs-form'), inp = el('input'), sel = el('select'), bt = el('button', 'pri', 'Buscar');
   inp.type = 'text'; inp.id = 'rs-q'; inp.placeholder = 'Ej.: ¿qué es la inyección SQL? · adquisición de evidencias · Fail2Ban'; inp.value = rsQ; inp.autocomplete = 'off';
   sel.append(Object.assign(el('option', null, 'Todas las asignaturas'), { value: '' }), ...Object.keys(NOMBRES).map(k => Object.assign(el('option', null, NOMBRES[k]), { value: k }))); sel.value = rsSigla; sel.onchange = () => { rsSigla = sel.value; if (inp.value.trim()) busca(); };
-  const busca = () => { rsQ = inp.value.trim(); rsRes = rsQ ? RESP.responde(notes, rsSigla, rsQ) : null; rsIA = null; rsPrev = []; pintaRes(); pintaIA(); };
+  const busca = () => { rsQ = inp.value.trim(); rsRes = rsQ ? RESP.responde(notes, rsSigla, rsQ) : null; if (rsIA && rsIA.busy) { try { window.brain.iaCancelar(iaId); } catch {} } rsIA = null; rsPrev = []; pintaRes(); pintaIA(); };
   bt.onclick = busca; inp.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); busca(); } };
   f.append(inp, sel, bt); doc.append(f);
   const out = el('div', 'rs-out'); out.id = 'rs-out'; const ia = el('div', 'rs-ia'); ia.id = 'rs-ia'; doc.append(ia, out);   // la IA arriba; los resultados del buscador debajo
@@ -1011,7 +1030,7 @@ function pintaEnlaces() {
   n.type = 'text'; n.placeholder = 'Nombre (ej.: BRS · Blackboard)'; n.maxLength = 80; u.type = 'text'; u.placeholder = 'https://…'; u.spellcheck = false;
   const anade = async () => {
     const url = u.value.trim(); if (!url) return; bt.disabled = true;
-    const r = await window.brain.enlacesGuardar([...enlaces.lista, { nombre: n.value.trim(), url }]);
+    let r; try { r = await window.brain.enlacesGuardar([...enlaces.lista, { nombre: n.value.trim(), url }]); } catch (e) { r = { ok: false, msg: String(e && e.message || e) }; }
     if (r && r.ok) { enlaces.lista = r.lista; enlMsg = ''; } else enlMsg = (r && r.msg) || 'No se pudo guardar el enlace';
     pintaEnlaces();
   };
@@ -1035,7 +1054,7 @@ function pintaCfg() {
     let aviso; const ok = el('button', 'pri', 'Guardar clave'); ok.onclick = async () => {
       if (!cb.checked) { aviso.textContent = 'Marca la casilla para continuar.'; return; }
       if (!inp.value.trim()) return; ok.disabled = true; ok.textContent = 'Comprobando…';
-      const r = await window.brain.iaGuardarClave(inp.value.trim()); inp.value = '';
+      let r; try { r = await window.brain.iaGuardarClave(inp.value.trim()); } catch (e) { r = { ok: false, msg: String(e && e.message || e) }; } inp.value = '';
       if (r && r.ok) { iaCfgMsg = ''; iaEst = await window.brain.iaEstado(); lsSet(IA_PROV, 'gemini'); } else iaCfgMsg = (r && r.msg) || 'No se pudo guardar la clave';
       pintaCfg();
     };

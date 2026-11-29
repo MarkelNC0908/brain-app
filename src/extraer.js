@@ -9,6 +9,8 @@ const entidades = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/
 const limpia = (s) => s.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').replace(/[ \t]{2,}/g, ' ').trim();
 // XML de Office: un salto de línea por párrafo y el texto de las etiquetas <a:t> (PowerPoint) o <w:t> (Word)
 function xmlOffice(xml, tag) {
+  // Tabuladores y saltos de línea dentro de un párrafo («Nombre⇥Valor») como texto, para que las palabras no salgan pegadas
+  xml = String(xml).replace(new RegExp(`<${tag}:tab\\b[^>]*/>`, 'g'), `<${tag}:t> </${tag}:t>`).replace(new RegExp(`<${tag}:br\\b[^>]*/>`, 'g'), `<${tag}:t>\n</${tag}:t>`);
   const p = xml.split(new RegExp(`</${tag}:p>`)), out = [];
   for (const parte of p) { const t = [...parte.matchAll(new RegExp(`<${tag}:t(?:\\s[^>]*)?>([^<]*)</${tag}:t>`, 'g'))].map(m => entidades(m[1])).join(''); if (t.trim()) out.push(t); }
   return out.join('\n');

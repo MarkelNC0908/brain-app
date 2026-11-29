@@ -6,7 +6,7 @@ const inicial = (n) => ((n || '?').trim()[0] || '?').toUpperCase();
 async function gate() {
   let st = await window.brain.profState();
   while (!st.current) st = await pantallaPerfiles(st);
-  PROFILE = st.active; if (typeof cargaP === 'function') cargaP(PROFILE.id); pintaChip();
+  PROFILE = st.active; if (typeof cargaP === 'function') cargaP(PROFILE.id); pintaChip(); { const ts = document.getElementById('tsync'); if (ts) ts.hidden = !PROFILE.dashboardUrl; }   // sin dashboard web el botón no hace nada
 }
 function pintaChip() {
   const w = document.getElementById('who'); w.hidden = false; w.textContent = `👤 ${PROFILE.name}`;

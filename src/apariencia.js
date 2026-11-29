@@ -38,16 +38,17 @@ const apNum = (v, a, b, d) => { const n = Number(v); return Number.isFinite(n) ?
 // Deja solo valores conocidos y dentro de rango (lo que venga de localStorage o de un tema importado)
 function apNormaliza(o) {
   o = o && typeof o === 'object' ? o : {}; const d = AP_DEF;
+  // Object.hasOwn: un tema importado con «constructor» o «toString» no debe pasar por una clave de verdad
   return {
-    fondo: typeof o.fondo === 'string' && (AP_FONDOS[o.fondo] || AP_IMG.test(o.fondo)) ? o.fondo : d.fondo,
+    fondo: typeof o.fondo === 'string' && (Object.hasOwn(AP_FONDOS, o.fondo) || AP_IMG.test(o.fondo)) ? o.fondo : d.fondo,
     acento: typeof o.acento === 'string' && /^#[0-9a-f]{6}$/i.test(o.acento) ? o.acento.toLowerCase() : d.acento,
-    fuente: AP_FUENTES[o.fuente] ? o.fuente : d.fuente,
+    fuente: typeof o.fuente === 'string' && Object.hasOwn(AP_FUENTES, o.fuente) ? o.fuente : d.fuente,
     cristal: o.cristal === true,
     opac: apNum(o.opac, 10, 95, d.opac),
     blur: apNum(o.blur, 0, 40, d.blur),
     borde: o.borde === true,
     radio: o.radio === null || o.radio === undefined ? null : apNum(o.radio, 0, 28, null),
-    anim: AP_ANIMS[o.anim] ? o.anim : d.anim,
+    anim: typeof o.anim === 'string' && Object.hasOwn(AP_ANIMS, o.anim) ? o.anim : d.anim,
     velo: apNum(o.velo, 0, 80, d.velo),
     fblur: apNum(o.fblur, 0, 30, d.fblur)
   };

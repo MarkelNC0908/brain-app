@@ -63,7 +63,7 @@ function apunteAcciones(n) {
     };
     b1.onclick = () => corre('resumen', b1); b2.onclick = () => corre('test', b2); w.append(b1, b2, out);
   };
-  pinta(); iaCargaEstado().then(pinta);
+  pinta(); iaCargaEstado().then(() => { if (!w.querySelector('.duda-f') && !(w.querySelector('#ap-out') && w.querySelector('#ap-out').childNodes.length)) pinta(); });   // no se repinta si estás escribiendo una duda o hay un resumen/test en pantalla
 }
 // Test de opción múltiple generado por la IA (se resuelve en pantalla; no guarda progreso)
 function testIA(cont, qs, p) {
@@ -184,7 +184,8 @@ function paleta() {
   if (window.brain.enlacesLista && esEscritorio() && !enlaces) window.brain.enlacesLista().then(r => { if (r && r.ok) { enlaces = r; if (palAbierta) busca(); } }).catch(() => {});
   busca();
 }
-document.addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && String(e.key).toLowerCase() === 'k') { e.preventDefault(); paleta(); } });
+const enTerminal = (e) => !!(e.target && e.target.closest && e.target.closest('.xterm'));   // en Windows y Linux Ctrl+K/J/R son teclas de la terminal
+document.addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && String(e.key).toLowerCase() === 'k' && !(e.ctrlKey && !e.metaKey && enTerminal(e))) { e.preventDefault(); paleta(); } });
 
 // ---------- Exportar entregas y exámenes a un calendario (.ics) — sección de Ajustes ----------
 function pintaCalendario() {
@@ -433,6 +434,10 @@ function botonOcultarNotas() {
 }
 let ultimaActividad = Date.now();
 const minBloqueo = () => parseInt(lsGet(BLOQUEO) || '0', 10) || 0;
+function hayTrabajoEnMarcha() {
+  return (typeof started !== 'undefined' && started) || (typeof ing !== 'undefined' && ing && (ing.fase === 'leyendo' || ing.fase === 'aplicando')) ||
+    (typeof actDescarga !== 'undefined' && actDescarga && !actDescarga.ok && !actDescarga.err) || (typeof msgNuevo !== 'undefined' && msgNuevo && msgNuevo.fase === 'enviando');
+}
 function bloqueaAhora() {
   if ($('#lock')) return;
   if (typeof PROFILE !== 'undefined' && PROFILE && PROFILE.hasPin && window.brain.profLogout) { window.brain.profLogout(); return; }   // con PIN: vuelve a la pantalla de perfiles, que lo pide
@@ -443,6 +448,7 @@ function bloqueaAhora() {
 function compruebaBloqueo(ahora) {
   const m = minBloqueo(); if (!m || $('#lock')) return;
   if (typeof pomoS !== 'undefined' && (pomoS.fase === 'foco' || pomoS.fase === 'descanso') && !pomoS.pausa) return;   // con el temporizador en marcha se está estudiando: no se bloquea
+  if (hayTrabajoEnMarcha()) return;   // cerrar el perfil cortaría la terminal, una ingesta, una descarga o un envío
   if (ahora - ultimaActividad >= m * 60000) bloqueaAhora();
 }
 ['mousemove', 'keydown', 'mousedown', 'wheel', 'touchstart'].forEach(ev => document.addEventListener(ev, () => { ultimaActividad = Date.now(); }, { passive: true }));
@@ -535,14 +541,14 @@ async function pintaActualizar() {
   if (!actEst || !actEst.ok) { w.append(el('p', 'dsub', 'No disponible.')); return; }
   w.append(el('p', 'dsub', `Versión instalada: ${actEst.version}. Busca una versión nueva en los Releases de ${actEst.repo} y descarga el .zip de tu sistema (no se instala solo: lo abres tú). El repositorio es público: no hace falta ninguna cuenta ni token.`));
   const fila = el('div', 'aj-add'), b = el('button', 'pri', 'Buscar actualización'), c = el('button', null, actForm ? 'Ocultar opciones' : 'Repositorio y token…'), av = el('p', actMsg ? 'msg-warn' : 'dsub', actMsg || '');
-  b.onclick = async () => { b.disabled = true; b.textContent = 'Buscando…'; const r = await window.brain.actBuscar(); actMsg = r && r.ok ? '' : (r && r.msg) || 'No se pudo comprobar'; actRes = r && r.ok ? r : null; actNueva = actRes && actRes.nueva ? actRes : null; pintaActualizar(); };
+  b.onclick = async () => { b.disabled = true; b.textContent = 'Buscando…'; let r; try { r = await window.brain.actBuscar(); } catch (e) { r = { ok: false, msg: String(e && e.message || e) }; } actMsg = r && r.ok ? '' : (r && r.msg) || 'No se pudo comprobar'; actRes = r && r.ok ? r : null; actNueva = actRes && actRes.nueva ? actRes : null; pintaActualizar(); };
   c.onclick = () => { actForm = !actForm; pintaActualizar(); }; fila.append(b, c); w.append(fila, av);
   const auto = el('label', 'msg-chk'), cb = el('input'); cb.type = 'checkbox'; cb.checked = lsGet('brain-act-auto') === '1'; cb.onchange = () => lsSet('brain-act-auto', cb.checked ? '1' : '0'); auto.append(cb, document.createTextNode(' Comprobar sola una vez al día al abrir la app (hace una consulta a GitHub)')); w.append(auto);
   const dsc = el('label', 'msg-chk'), cd = el('input'); cd.type = 'checkbox'; cd.checked = lsGet('brain-act-desc') === '1'; cd.onchange = () => { lsSet('brain-act-desc', cd.checked ? '1' : '0'); if (cd.checked && !cb.checked) { cb.checked = true; lsSet('brain-act-auto', '1'); } }; dsc.append(cd, document.createTextNode(' …y descargar sola la versión nueva para este sistema (130–190 MB; queda en Descargas y no se instala sola)')); w.append(dsc);
   if (actForm) {
     const f = el('div', 'rs-g'), repo = el('input'), tok = el('input'), ok = el('button', 'pri', 'Guardar y comprobar'), av2 = el('p', 'dsub', 'Cambia el repositorio solo si usas una copia propia. El token es opcional y solo hace falta si ese repositorio es privado (Fine-grained token con «Contents: Read-only»); se guarda cifrado en este equipo.');
     repo.type = 'text'; repo.value = actEst.repo; repo.spellcheck = false; repo.placeholder = 'usuario/repositorio'; tok.type = 'password'; tok.placeholder = actEst.token ? 'Token guardado (déjalo vacío para conservarlo)' : 'Token de GitHub (opcional)'; tok.autocomplete = 'off'; tok.spellcheck = false;
-    ok.onclick = async () => { ok.disabled = true; ok.textContent = 'Comprobando…'; const r = await window.brain.actGuardar({ repo: repo.value, token: tok.value }); tok.value = ''; if (r && r.ok) { actEst = await window.brain.actEstado(); actRes = r; actMsg = ''; actForm = false; actNueva = r.nueva ? r : null; } else actMsg = (r && r.msg) || 'No se pudo guardar'; pintaActualizar(); };
+    ok.onclick = async () => { ok.disabled = true; ok.textContent = 'Comprobando…'; let r; try { r = await window.brain.actGuardar({ repo: repo.value, token: tok.value }); } catch (e) { r = { ok: false, msg: String(e && e.message || e) }; } tok.value = ''; if (r && r.ok) { actEst = await window.brain.actEstado(); actRes = r; actMsg = ''; actForm = false; actNueva = r.nueva ? r : null; } else actMsg = (r && r.msg) || 'No se pudo guardar'; pintaActualizar(); };
     f.append(repo, tok, ok); if (actEst.token) { const q = el('button', null, 'Quitar el token'); q.onclick = async () => { await window.brain.actQuitar(); actEst = await window.brain.actEstado(); pintaActualizar(); }; f.append(q); } f.append(av2); w.append(f);
   }
   if (actRes) {
@@ -551,7 +557,7 @@ async function pintaActualizar() {
       if (actRes.notas) cc.append(el('pre', 'diag-pre', actRes.notas));
       if (actRes.asset) {
         const d = el('button', 'pri', actDescarga && !actDescarga.ok && !actDescarga.err ? 'Descargando…' : `Descargar ${actRes.asset.name} (${fmtMB(actRes.asset.size)})`); d.disabled = !!(actDescarga && !actDescarga.ok && !actDescarga.err);
-        d.onclick = async () => { actDescarga = {}; actProg = null; pintaActualizar(); const r = await window.brain.actDescargar(actRes.asset); actDescarga = r && r.ok ? { ok: true, r } : { err: (r && r.msg) || 'No se pudo descargar' }; if (r && r.ok) { lsSet('brain-act-desc-tag', actRes.tag); lsSet('brain-act-desc-ruta', r.ruta); } pintaActualizar(); };
+        d.onclick = async () => { actDescarga = {}; actProg = null; pintaActualizar(); let r; try { r = await window.brain.actDescargar(actRes.asset); } catch (e) { r = { ok: false, msg: String(e && e.message || e) }; } actDescarga = r && r.ok ? { ok: true, r } : { err: (r && r.msg) || 'No se pudo descargar' }; if (r && r.ok) { lsSet('brain-act-desc-tag', actRes.tag); lsSet('brain-act-desc-ruta', r.ruta); } pintaActualizar(); };
         cc.append(d);
         if (actDescarga && !actDescarga.ok && !actDescarga.err) { const pr = el('progress'); pr.id = 'act-prog'; pr.max = 100; pr.value = 0; const tt = el('span', 'dsub', ''); tt.id = 'act-prog-t'; const cn = el('button', null, 'Cancelar'); cn.onclick = () => window.brain.actCancelar(); cc.append(pr, tt, cn); }
         if (actDescarga && actDescarga.err) cc.append(el('p', 'msg-warn', actDescarga.err));
@@ -737,14 +743,14 @@ async function pintaApariencia() {
 }
 
 // ---------- 11 · Conectar el móvil: QR con el repositorio y la rama del Brain (sin token: en el móvil se inicia sesión con GitHub) ----------
-let movilQR = false;
+let movilQR = false, movilTk = 0;
 async function pintaMovil() {
   const w = $('#aj-movil'); if (!w) return; w.replaceChildren(); w.append(el('h2', null, '📱 Conectar el móvil'));
   if (!esEscritorio() || !window.brain.movilEnlace) { w.append(el('p', 'dsub', 'Disponible en la app de escritorio.')); return; }
   w.append(el('p', 'dsub', 'En la app del móvil: ⚙ → «Escanear QR del escritorio». El QR solo lleva el repositorio y la rama de tu Brain, no ningún token: después el móvil te pide iniciar sesión con GitHub.'));
   const b = el('button', 'pri', movilQR ? 'Ocultar el QR' : 'Mostrar el QR'); b.onclick = () => { movilQR = !movilQR; pintaMovil(); }; const f = el('div', 'aj-add'); f.append(b); w.append(f);
   if (!movilQR) return;
-  let r; try { r = await window.brain.movilEnlace(); } catch { r = null; } if (view !== 'ajustes') return;
+  const tk = ++movilTk; let r; try { r = await window.brain.movilEnlace(); } catch { r = null; } if (view !== 'ajustes' || tk !== movilTk || !movilQR) return;   // un doble clic no pinta dos QR
   if (!r || !r.ok) { w.append(el('p', 'msg-warn', (r && r.msg) || 'No se pudo preparar el enlace.')); return; }
   if (typeof qrcode !== 'function') { w.append(el('p', 'msg-warn', 'Falta la librería del QR en esta compilación.')); return; }
   const q = qrcode(0, 'M'); q.addData(r.enlace); q.make();

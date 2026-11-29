@@ -8,13 +8,14 @@ const dashboard = require('./dashboard');
 const { NeedLogin } = require('./lms-comun');
 const L = require('./layout');
 const R = require('./diagnostico');
+const SC = require('./sesion-campus');
 
 const TIPOS = { blackboard: 'Blackboard', moodle: 'Moodle', canvas: 'Canvas', ical: 'Calendario iCal' };
 const VENTANA_DIAS = 45;
 
 function crear(ad) {
   // ---------------- AVISOS (novedades) ----------------
-  let cfg = null, st = vacio(), running = null, loginWin = null;
+  let cfg = null, st = vacio(), running = null, loginWin = null, gen = 0;   // gen: sube con cada init(); lo que empezó con otro perfil se descarta
   function vacio() { return { seen: [], novedades: [], lastCheck: null, status: 'nunca', msg: 'Sin revisar todavía', baseline: false }; }
   const save = () => { try { if (cfg) fs.writeFileSync(cfg.stateFile, JSON.stringify(st)); } catch {} };
   const api = (c) => ({ campus: c.campus, fetch: (u, o) => { const url = /^https?:/i.test(u) ? u : c.campus + u; return c.partition ? session.fromPartition(c.partition).fetch(url, { credentials: 'include', redirect: 'follow', ...o }) : fetch(url, o); } });
@@ -23,16 +24,19 @@ function crear(ad) {
 
   const avisos = {
     init(ctx) {
-      cfg = ctx; st = vacio(); running = null; try { st = { ...st, ...JSON.parse(fs.readFileSync(ctx.stateFile, 'utf8')) }; } catch {}
+      gen++; cfg = ctx; st = vacio(); running = null; try { if (ctx.partition) SC.protegeSesion(ctx.partition); } catch {} try { st = { ...st, ...JSON.parse(fs.readFileSync(ctx.stateFile, 'utf8')) }; } catch {}
       if (!ad.configurado(ctx)) { st.status = 'sin-campus'; st.msg = ad.sinSesion ? 'Añade la dirección de tu calendario iCal en el perfil' : 'Añade la URL de tu campus en el perfil para recibir avisos'; }
       if (loginWin && !loginWin.isDestroyed()) loginWin.destroy();
     },
     async check({ onClick, silencioso } = {}) {
       if (!cfg || !ad.configurado(cfg)) return state();
       if (running) return running;
-      running = (async () => {
+      const g = gen, c = cfg, st0 = st, vale = () => g === gen;
+      const p = (async () => {
+        const st = st0;   // el estado del perfil con el que empezó la revisión
         try {
-          const items = (await ad.novedades(cfg, api(cfg))).map(i => ({ ...i, sigla: (siglaDeCurso(i.curso || '', cfg.asignaturas()) || '').toUpperCase() || (i.curso || '·').slice(0, 14) }));
+          const items = (await ad.novedades(c, api(c))).map(i => ({ ...i, sigla: (siglaDeCurso(i.curso || '', c.asignaturas()) || '').toUpperCase() || (i.curso || '·').slice(0, 14) }));
+          if (!vale()) return state();
           st.lastCheck = new Date().toISOString();
           const vistas = new Set(st.seen), nuevas = items.filter(i => !vistas.has(i.key));
           if (!st.baseline) { st.baseline = true; st.msg = `${ad.etiqueta} enlazado: ${items.length} elementos como punto de partida`; }   // primera revisión: sin avisos
@@ -43,13 +47,14 @@ function crear(ad) {
           } else st.msg = `Sin novedades en ${ad.etiqueta}`;
           st.seen = [...new Set([...items.map(i => i.key), ...st.seen])].slice(0, 400); st.status = 'ok';
         } catch (e) {
+          if (!vale()) return state();
           st.lastCheck = new Date().toISOString();
           if (e instanceof NeedLogin) { st.status = 'login'; st.msg = `Inicia sesión en ${ad.etiqueta} para recibir avisos`; }
           else { st.status = 'error'; st.msg = `Error al revisar ${ad.etiqueta}: ${String(e.message || e).slice(0, 120)}`; }
-        } finally { save(); }
+        } finally { if (vale()) save(); }
         return state();
-      })().finally(() => { running = null; });
-      return running;
+      })().finally(() => { if (running === p) running = null; });
+      running = p; return p;
     },
     state,
     marcarVistas() { st.novedades.forEach(n => { n.visto = true; }); save(); return state(); },
@@ -60,37 +65,37 @@ function crear(ad) {
       if (loginWin && !loginWin.isDestroyed()) { R.info('sesion', 'la ventana de inicio de sesión ya estaba abierta: se trae al frente'); if (loginWin.isMinimized()) loginWin.restore(); loginWin.show(); loginWin.focus(); return { ok: true, yaAbierta: true }; }
       loginWin = new BrowserWindow({ width: 1100, height: 800, title: ad.etiqueta, webPreferences: { partition: cfg.partition, contextIsolation: true, sandbox: true, nodeIntegration: false } });
       R.vigilaVentana(loginWin, 'sesion');
-      loginWin.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) R.carga(loginWin, url, 'sesion'); else R.aviso('sesion', `ventana emergente bloqueada (no es https): ${R.limpiaUrl(url)}`); return { action: 'deny' }; });
+      const lw = loginWin; SC.manejaPopups(lw, cfg.campus || (ad.loginUrl && ad.loginUrl(cfg)), (url) => R.carga(lw, url, 'sesion'), (url) => R.aviso('sesion', `ventana emergente fuera de la app: ${R.limpiaUrl(url)}`));
       R.carga(loginWin, ad.loginUrl(cfg), 'sesion'); loginWin.on('closed', () => { loginWin = null; if (onClosed) onClosed(); });
       return { ok: true };
     },
   };
 
   // ---------------- INGESTA (ficheros, notas y plazos) ----------------
-  let ctx = null, hechos = new Set(), ultimo = null, abortar = null, onProg = null;
+  let ctx = null, hechos = new Set(), ultimo = null, abortar = null, onProg = null, genI = 0;
   const saveH = () => { try { if (ctx) fs.writeFileSync(ctx.ingestaFile, JSON.stringify({ hechos: [...hechos].slice(-1500) })); } catch {} };
   const ingesta = {
-    init(c) { ctx = c; hechos = new Set(); ultimo = null; try { hechos = new Set(JSON.parse(fs.readFileSync(c.ingestaFile, 'utf8')).hechos || []); } catch {} },
+    init(c) { genI++; if (abortar) try { abortar.abort(); } catch {} ctx = c; hechos = new Set(); ultimo = null; try { hechos = new Set(JSON.parse(fs.readFileSync(c.ingestaFile, 'utf8')).hechos || []); } catch {} },
     async escanear(vault, hoy) {
       ultimo = null;
       if (!ctx || !ad.configurado(ctx)) return { ok: false, msg: ad.sinSesion ? 'Añade la dirección de tu calendario iCal en el perfil' : 'Añade la URL de tu campus en el perfil' };
-      const a = api(ctx), asig = asignaturas(vault);
+      const a = api(ctx), asig = asignaturas(vault), g = genI, c0 = ctx;
       try {
         let cursos = [], ficheros = [], cambios = [], avisosTxt = [];
-        if (ad.cursos) cursos = (await ad.cursos(ctx, a)).map(c => ({ ...c, sigla: siglaDeCurso(c.nombre, asig) })).filter(c => c.sigla);
+        if (ad.cursos) cursos = (await ad.cursos(c0, a)).map(c => ({ ...c, sigla: siglaDeCurso(c.nombre, asig) })).filter(c => c.sigla);
         if (ad.ficheros) {
           const desde = new Date(Date.now() - VENTANA_DIAS * 864e5).toISOString(), propias = {};
-          for (const f of await ad.ficheros(ctx, a, cursos, desde)) {
+          for (const f of await ad.ficheros(c0, a, cursos, desde)) {
             if (hechos.has(f.id)) continue;
             const cache = propias[f.sigla] ||= { brain: M.textoBrain(vault, f.sigla), entrada: (() => { try { return fs.readdirSync(L.dirEntrada(vault, f.sigla)).map(M.norm); } catch { return []; } })() };
             const n = M.norm(f.nombre); ficheros.push({ ...f, video: f.video || M.esVideo(f.nombre), enEntrada: cache.entrada.includes(n), ingestado: cache.brain.includes(n) || (!!f.url && f.tipo === 'enlace' && cache.brain.includes(M.norm(f.url))) });
           }
           ficheros.sort((x, y) => (x.creado < y.creado ? 1 : -1));
         }
-        if (ad.notas) for (const c of cursos) { try { cambios.push(...M.cambios(vault, hoy, await ad.notas(ctx, a, c), c.sigla)); } catch (e) { if (e instanceof NeedLogin) throw e; avisosTxt.push(`${c.sigla.toUpperCase()}: ${e.message}`); } }
+        if (ad.notas) for (const c of cursos) { try { cambios.push(...M.cambios(vault, hoy, await ad.notas(c0, a, c), c.sigla)); } catch (e) { if (e instanceof NeedLogin) throw e; avisosTxt.push(`${c.sigla.toUpperCase()}: ${e.message}`); } }
         if (ad.plazos) {   // plazos que el campus anuncia y el Brain aún no tiene: se proponen como entregas «Por hacer»
           const items = dashboard.build(vault, hoy).items;
-          for (const p of await ad.plazos(ctx, a, cursos, asig)) {
+          for (const p of await ad.plazos(c0, a, cursos, asig)) {
             if (!p.sigla || !p.fecha || p.fecha < hoy) continue; const S = p.sigla.toUpperCase();
             const fila = { nombre: p.titulo, fecha: p.fecha.split('-').reverse().join('/') };
             if (M.casar(fila, items.filter(i => i.sigla === S)) || cambios.some(c => c.sigla === p.sigla && M.jaccard(c.titulo, p.titulo) >= 0.6)) continue;
@@ -98,6 +103,7 @@ function crear(ad) {
           }
         }
         cambios.forEach((x, i) => { x.id = 'c' + i; });
+        if (g !== genI || c0 !== ctx) return { ok: false, msg: 'Se cambió de perfil durante la revisión' };
         ultimo = { ficheros, cambios }; return { ok: true, ficheros, cambios, avisos: avisosTxt };
       } catch (e) { return e instanceof NeedLogin ? { ok: false, login: true } : { ok: false, msg: String(e.message || e) }; }
     },

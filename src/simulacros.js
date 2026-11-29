@@ -13,7 +13,7 @@ const SIM_K = 'brain-sim', SIM_CAJAS = [0, 1, 3, 7, 14];
 function simParsea(body) {
   const qs = []; const trozos = ('\n' + String(body || '').replace(/\r\n?/g, '\n')).split(/\n## /).slice(1);
   for (const tz of trozos) {
-    const lineas = tz.split('\n'), cab = lineas[0].trim(), m = cab.match(/^diap(?:ositiva)?s?\.?\s*([\d][\d\s,y-]*?)\s*[·:-]\s*(.+)$/i);
+    const lineas = tz.split('\n'), cab = lineas[0].trim(), m = cab.match(/^diap(?:ositiva)?s?\.?\s*(\d+(?:\s*(?:[-–,]|y)\s*\d+)*)\s*(?:[·:]|\s-\s|\s–\s)\s*(.+)$/i);   // «diap. 16-17 · …»: el guion del rango no es el separador
     const diap = m ? m[1].trim() : '', enun = (m ? m[2] : cab).trim(); if (!enun) continue;
     const ok = [], mal = [], pares = [], expl = []; let mas = [];
     for (const l of lineas.slice(1)) {
@@ -44,8 +44,13 @@ function simElige(qs, n, azar = Math.random) {
 function simFallo(st, id, banco, hoy) { st.fallos[id] = { banco, caja: 0, prox: hoy }; }
 function simAcierto(st, id, hoy, sumaD) { const f = st.fallos[id]; if (!f) return; f.caja++; if (f.caja >= SIM_CAJAS.length) { delete st.fallos[id]; return; } f.prox = sumaD(hoy, SIM_CAJAS[f.caja]); }
 const simPendientes = (st, hoy) => Object.entries(st.fallos || {}).filter(([, f]) => f.prox <= hoy);
+// Solo los fallos cuya pregunta sigue en un banco (al renombrar un banco o editar el enunciado cambia el id y el fallo queda huérfano)
+function simVivos(st, bancos) { const ids = new Set(); for (const b of bancos) for (const q of b.qs) ids.add(simId(b.n.path, q)); return Object.entries(st.fallos || {}).filter(([id]) => ids.has(id)); }
+function simPurga(st, bancos) { const vivos = new Set(simVivos(st, bancos).map(([id]) => id)); let n = 0; for (const id of Object.keys(st.fallos || {})) if (!vivos.has(id)) { delete st.fallos[id]; n++; } return n; }
 
-if (typeof module !== 'undefined' && module.exports) module.exports = { simParsea, simElige, simFallo, simAcierto, simPendientes, simId, SIM_CAJAS };
+const simPorIntento = (meta, total) => Math.min(total, Math.max(1, parseInt(meta && meta.preguntas_por_intento, 10) || 24));   // nunca 0 ni negativo (la nota saldría NaN)
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { simParsea, simElige, simFallo, simAcierto, simPendientes, simVivos, simPurga, simId, simPorIntento, SIM_CAJAS };
 
 // ---------- En la página ----------
 // Fichas de recursos/: se piden al proceso principal y se guardan 20 s (el banco y la ficha del PDF viven ahí, no en el índice de apuntes)
@@ -70,14 +75,15 @@ function showSimulacros(push = true) {
 function simLista() {
   if (view !== 'simulacros') return; doc.replaceChildren(); const st = simLee(), hoy = isoDe(new Date()), bancos = simBancos();
   doc.append(el('h1', null, 'Simulacros de test'), el('p', 'lead', 'Tests con las diapositivas que entran en cada examen, en el formato de Blackboard. Los bancos de preguntas son apuntes de tu Brain con «type: test».'));
-  const pend = simPendientes(st, hoy).filter(([, f]) => bancos.some(b => b.n.path === f.banco));
+  if (recursosT && bancos.length && simPurga(st, bancos)) simGuarda(st);   // con los recursos ya cargados, fuera los fallos huérfanos
+  const vivos = new Set(simVivos(st, bancos).map(([id]) => id)), pend = simPendientes(st, hoy).filter(([id]) => vivos.has(id));
   if (pend.length) { const r = el('div', 'sim-rep'); r.append(icono('estudiar', 18), el('span', null, `Tienes ${pend.length} pregunta${pend.length > 1 ? 's' : ''} falladas para repasar hoy.`)); const b = el('button', 'pri', 'Repasar fallos'); b.onclick = () => simEmpieza(null, 'repaso'); r.append(b); doc.append(r); }
   if (!bancos.length) { doc.append(el('p', 'dsub', 'Aún no hay ningún banco de preguntas. Pide a Claude que te prepare el test de una unidad («márcala como test y haz el repaso»): lo guarda en recursos/ y aparece aquí.')); return; }
   const por = {}; for (const b of bancos) (por[sigOf(b.n)] ||= []).push(b);
   for (const s of Object.keys(por).sort()) {
     const sec = el('div', 'nt-sec'); sec.style.setProperty('--c', COLOR[s] || 'var(--acc)'); const h = el('div', 'nt-h'); h.append(el('i'), el('b', null, NOMBRES[s] || s.toUpperCase())); sec.append(h);
     for (const b of por[s]) {
-      const info = st.bancos[b.n.path] || { intentos: [] }, ult = info.intentos.slice(-5), nPor = Math.min(b.qs.length, parseInt(b.n.meta.preguntas_por_intento, 10) || 24);
+      const info = st.bancos[b.n.path] || { intentos: [] }, ult = info.intentos.slice(-5), nPor = simPorIntento(b.n.meta, b.qs.length);
       const fila = el('div', 'sim-b'), tx = el('div', 'sim-bt'); tx.append(el('b', null, short(b.n)), el('span', 'dsub', `${b.qs.length} preguntas · ${nPor} por intento` + (b.qs.some(q => q.diap) ? ` · diapositivas ${[...new Set(b.qs.map(q => q.diap).filter(Boolean))].join(', ')}` : '')));
       if (ult.length) tx.append(el('span', 'dsub', 'Últimas notas: ' + ult.map(x => `${String(x.nota).replace('.', ',')}${x.modo === 'examen' ? ' ⏱' : ''}`).join(' · ')));
       const ac = el('div', 'acts2'), p = el('button', 'pri', 'Empezar'); p.onclick = () => simEmpieza(b, 'practica');
@@ -95,7 +101,7 @@ function simEmpieza(b, modo) {
     items = simElige(items.map(x => Object.assign({}, x.q, { _b: x.banco })), 30).map(q => ({ q, banco: q._b }));
     if (!items.length) { simLista(); return; }
   } else {
-    const n = modo === 'todas' ? b.qs.length : Math.min(b.qs.length, parseInt(b.n.meta.preguntas_por_intento, 10) || 24);
+    const n = modo === 'todas' ? b.qs.length : simPorIntento(b.n.meta, b.qs.length);
     items = simElige(b.qs, n).map(q => ({ q, banco: b.n.path }));
   }
   const bar = (a) => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
@@ -142,7 +148,7 @@ function simCorrige(porTiempo) {
     const q = it.q; it.punt = q.tipo === 'opc' ? (it.resp === q.ok ? 1 : 0) : q.pares.filter(([, d], k) => it.resp[k] === d).length / q.pares.length; total += it.punt;
     const id = simId(it.banco, q); if (it.punt < 1) simFallo(st, id, it.banco, simSuma(hoy, 1)); else if (S.modo === 'repaso' || st.fallos[id]) simAcierto(st, id, hoy, simSuma);
   }
-  const nota = Math.round(total / S.items.length * 1000) / 100;
+  const nota = S.items.length ? Math.round(total / S.items.length * 1000) / 100 : 0;
   if (S.banco && S.modo !== 'repaso') { const b = st.bancos[S.banco] || (st.bancos[S.banco] = { intentos: [] }); b.intentos.push({ f: hoy, nota, n: S.items.length, modo: S.modo }); b.intentos = b.intentos.slice(-30); }
   simGuarda(st); simPinta();
   const r = el('div', 'sim-res ' + (nota >= 5 ? 'ok' : 'mal')); r.append(el('b', null, `${String(nota).replace('.', ',')} / 10`), el('span', null, `${String(Math.round(total * 100) / 100).replace('.', ',')} de ${S.items.length} puntos${porTiempo ? ' · entregado al acabarse el tiempo' : ''}. Lo fallado entra en «Repasar fallos».`));

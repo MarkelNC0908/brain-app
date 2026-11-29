@@ -14,8 +14,10 @@ const nivel = (xp) => Math.floor(xp / 200) + 1;
 const BADGES = { first: ['🎯', 'Primer test'], r5: ['🔥', 'Racha de 5'], r10: ['⚡', 'Racha de 10'], perf: ['🏆', 'Test perfecto'], flash: ['🃏', '20 flashcards dominadas'] };
 let cardsCache = null, S = null;
 
+// Firma de los apuntes: ruta, longitud y fecha de cada uno (editar una definición o cambiar a otro perfil con los mismos apuntes ya regenera las tarjetas)
+const firmaNotas = () => notes.map(n => `${n.path}:${(n.body || '').length}:${n.updated || ''}`).join('|');
 function buildCards() {
-  if (cardsCache && cardsCache.n === notes.length) return cardsCache.list;
+  const firma = firmaNotas(); if (cardsCache && cardsCache.n === firma) return cardsCache.list;
   const list = [];
   for (const n of notes) {
     let skip = false;
@@ -32,12 +34,16 @@ function buildCards() {
       list.push({ id: n.path + '|' + term, sigla: sigOf(n).toUpperCase(), path: n.path, apunte: short(n), term, def: corta(def), tag: tag ? tag.toLowerCase() : '' });
     }
   }
-  cardsCache = { n: notes.length, list }; return list;
+  cardsCache = { n: firma, list }; return list;
 }
 const box = (c) => (P.cards[c.id] || {}).b || 0;
+// Fallada la última vez (las guardadas antes de existir «fl» se juzgan por la caja, como hasta ahora)
+const falladaUltima = (c) => { const o = P.cards[c.id]; return !!o && (o.fl !== undefined ? o.fl === true : box(c) === 1); };
+const proximoExamen = () => { const items = typeof dash !== 'undefined' && dash && dash.items ? dash.items : [], hoy = typeof isoDe === 'function' ? isoDe(new Date()) : new Date().toISOString().slice(0, 10), esEx = typeof ntEsExamen === 'function' ? ntEsExamen : (i) => /\b(examen|parcial|test)\b/i.test(i.titulo);
+  return items.filter(i => (i.col === 'todo' || i.col === 'doing') && i.fecha && i.fecha >= hoy && esEx(i)).sort((a, b) => (a.fecha < b.fecha ? -1 : 1))[0] || null; };
 // Repaso espaciado: tras cada respuesta la tarjeta vuelve a tocar en 1, 3, 7 o 14 días según su caja (si la fallas, mañana)
 const DIAS_REPASO = [0, 1, 3, 7, 14];
-const programa = (o) => { o.next = Date.now() + DIAS_REPASO[Math.min(4, o.b || 0)] * 864e5; };
+const programa = (o) => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + DIAS_REPASO[Math.min(4, o.b || 0)]); o.next = d.getTime(); };   // por día natural: lo de «mañana» vuelve mañana desde las 00:00
 const tocaHoy = (c) => { const o = P.cards[c.id]; return !!(o && o.next && o.next <= Date.now()); };
 function repasoPendientes() { try { return buildCards().filter(tocaHoy).length; } catch { return 0; } }
 function repasoHoy() {
@@ -100,9 +106,10 @@ function menu() {
   { const nd = pool().filter(tocaHoy).length; b(`📆 Repaso de hoy (${nd})`, () => repasoHoy(), nd ? 'pri' : ''); }
   if (typeof showPlan === 'function') b('📅 Plan de examen y simulacro', () => showPlan());
   if (typeof exportaAnki === 'function' && typeof esEscritorio === 'function' && esEscritorio()) { const ba = b('📤 Exportar a Anki', async () => { const r = await exportaAnki(pool()); ba.textContent = r && r.ok ? '✓ Guardado' : r && r.cancelado ? '📤 Exportar a Anki' : '⚠ ' + ((r && r.msg) || 'No se pudo'); }); ba.title = 'Guarda las tarjetas de la selección en un archivo para importarlas en Anki'; }
-  b('🔁 Repasar mis fallos', () => empezar('test', pool().filter(c => box(c) === 1)));
-  const par = todas.filter(c => c.sigla === 'INC' && /clase[234]-/.test(c.path));
-  if (par.length && typeof PROFILE !== 'undefined' && PROFILE && PROFILE.id === 'default') b(`📝 Parcial INC (23 nov): Clases 2-4 · ${par.length}`, () => empezar('test', par));
+  b('🔁 Repasar mis fallos', () => empezar('test', pool().filter(falladaUltima)));
+  // Próximo examen del dashboard (antes había un botón fijo «Parcial INC (23 nov)» que seguía después del examen)
+  const ex = proximoExamen();
+  if (ex) { const deEx = todas.filter(c => c.sigla === ex.sigla); if (deEx.length >= 4) b(`📝 ${ex.sigla} · ${ex.titulo.slice(0, 40)} (${ex.fecha.slice(8, 10)}/${ex.fecha.slice(5, 7)}) · ${deEx.length}`, () => empezar('test', deEx)); }
   doc.append(acc);
   // insignias
   doc.append(el('div', 'dsec', 'Insignias'));
@@ -129,7 +136,7 @@ function pintaPregunta() {
 }
 function responde(bt, o, lst, q) {
   if (S.done) return; S.done = true; const ok = o === q.ok, ms = Date.now() - S.t0, id = q.c.id, c = P.cards[id] || { b: 0, s: 0 };
-  c.s++; c.b = ok ? Math.min(4, (c.b || 0) + 1) : 1; programa(c); P.cards[id] = c;
+  c.s++; c.b = ok ? Math.min(4, (c.b || 0) + 1) : 1; c.fl = !ok; programa(c); P.cards[id] = c;
   if (ok) { S.ok++; S.streak++; S.best = Math.max(S.best, S.streak); P.best = Math.max(P.best, S.streak); const g = 10 + (S.streak >= 3 ? 5 : 0) + (ms < 8000 ? 5 : 0); S.xp += g; P.xp += g; }
   else { S.streak = 0; S.fails.push(q); }
   [...lst.children].forEach(x => { x.disabled = true; if (x.textContent.slice(3) === q.ok) x.classList.add('good'); });
@@ -144,7 +151,7 @@ function pintaFlash() {
   doc.append(el('p', 'dsub', S.flip ? '¿Te la sabías?' : 'Pulsa la tarjeta (o espacio) para ver la definición'));
   if (S.flip) {
     const r = el('div', 'acts2'); const si = el('button', 'pri', '✓ La sabía'), no = el('button', null, '↺ Repasar');
-    const sig = (ok) => { const o = P.cards[c.id] || { b: 0, s: 0 }; o.s++; o.b = ok ? Math.min(4, (o.b || 0) + 1) : 1; programa(o); P.cards[c.id] = o; if (ok) { S.ok++; S.xp += 5; P.xp += 5; } else S.fails.push({ c }); saveP(); S.flip = false; S.i++; S.i < S.qs.length ? pintaFlash() : fin(); };
+    const sig = (ok) => { const o = P.cards[c.id] || { b: 0, s: 0 }; o.s++; o.b = ok ? Math.min(4, (o.b || 0) + 1) : 1; o.fl = !ok; programa(o); P.cards[c.id] = o; if (ok) { S.ok++; S.xp += 5; P.xp += 5; } else S.fails.push({ c }); saveP(); S.flip = false; S.i++; S.i < S.qs.length ? pintaFlash() : fin(); };
     si.onclick = () => sig(true); no.onclick = () => sig(false); r.append(si, no); doc.append(r);
   }
 }

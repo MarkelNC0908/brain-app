@@ -44,7 +44,29 @@ function localizaNueva(plat, stage) {
   }
   return '';
 }
-async function versionApp(plat, dir) { if (plat !== 'darwin') return ''; const r = await run('/usr/bin/plutil', ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', path.join(dir, 'Contents', 'Info.plist')]); return r.ok ? r.out.trim() : ''; }
+// Lee un fichero de un .asar sin dependencias. Formato (el de @electron/asar): 4 bytes = 4, 4 bytes = tamaño del «pickle» de la cabecera,
+// y dentro del pickle: 4 bytes de tamaño, 4 bytes con la longitud del JSON y el JSON con el árbol { files: { nombre: { offset, size } } }.
+// Los datos de los ficheros empiezan justo después del pickle (8 + tamaño). Devuelve el Buffer o null.
+function leeDeAsar(asar, ruta) {
+  let fd; try {
+    fd = fs.openSync(asar, 'r'); const cab = Buffer.alloc(16); if (fs.readSync(fd, cab, 0, 16, 0) !== 16) return null;
+    const tamPickle = cab.readUInt32LE(4), lenJson = cab.readUInt32LE(12); if (cab.readUInt32LE(0) !== 4 || lenJson > 64 * 1024 * 1024 || lenJson + 8 > tamPickle) return null;
+    const js = Buffer.alloc(lenJson); fs.readSync(fd, js, 0, lenJson, 16);
+    let nodo = JSON.parse(js.toString('utf8'));
+    for (const parte of String(ruta).split('/')) { nodo = nodo && nodo.files && Object.prototype.hasOwnProperty.call(nodo.files, parte) ? nodo.files[parte] : null; if (!nodo) return null; }
+    if (nodo.unpacked || nodo.files || typeof nodo.size !== 'number' || nodo.size > 4 * 1024 * 1024) return null;
+    const out = Buffer.alloc(nodo.size); fs.readSync(fd, out, 0, nodo.size, 8 + tamPickle + Number(nodo.offset)); return out;
+  } catch { return null; } finally { if (fd !== undefined) try { fs.closeSync(fd); } catch {} }
+}
+// Versión de la app extraída: en macOS la de Info.plist; en Windows y Linux la de package.json dentro de resources/app.asar
+// (antes solo se comprobaba en macOS y se podía «actualizar» a un zip viejo que hubiera en Descargas)
+async function versionApp(plat, dir) {
+  if (plat === 'darwin') { const r = await run('/usr/bin/plutil', ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', path.join(dir, 'Contents', 'Info.plist')]); return r.ok ? r.out.trim() : ''; }
+  const asar = path.join(dir, 'resources', 'app.asar');
+  let buf = leeDeAsar(asar, 'package.json');
+  if (!buf) { try { buf = fs.readFileSync(path.join(dir, 'resources', 'app', 'package.json')); } catch {} }   // compilación sin asar
+  try { return buf ? String(JSON.parse(buf.toString('utf8')).version || '') : ''; } catch { return ''; }
+}
 // Scripts que se ejecutan FUERA de la app (ella ya se habrá cerrado). Reciben los datos como argumentos, nunca incrustados en el texto.
 const SCRIPT_MAC = `#!/bin/bash
 # args: PID NUEVA DESTINO STAGE RELANZAR ABRIR REGISTRO
@@ -81,34 +103,59 @@ fi
 if [ "$RELANZAR" = "1" ]; then nohup "$DEST/Brain" >/dev/null 2>&1 & fi
 exit 0
 `;
+// Windows: los datos llegan en variables de entorno BRAIN_* y NO como argumentos. Con «cmd /c script arg…» y rutas con espacios
+// (C:\Users\Juan Pérez\…) cmd quita la primera y la última comilla de la línea y la parte en trozos: la app se cerraba y no volvía.
+// Sin EnableDelayedExpansion (borraba los «!» de las rutas) y sin bloques entre paréntesis (una ruta con «)» los cerraba):
+// los bucles van con goto, así cada línea se vuelve a leer y %n% está al día. Textos sin tildes: cmd lee el .cmd con la página OEM.
+// La espera es con ping: «timeout» sale enseguida cuando la entrada no es una consola (la app lanza el script sin ella).
 const SCRIPT_WIN = `@echo off
-rem args: PID NUEVA DESTINO STAGE RELANZAR ABRIR REGISTRO
-setlocal EnableDelayedExpansion
-set "PID=%~1" & set "NEW=%~2" & set "DEST=%~3" & set "STAGE=%~4" & set "RELANZAR=%~5" & set "LOG=%~7"
+rem datos: BRAIN_PID BRAIN_NEW BRAIN_DEST BRAIN_STAGE BRAIN_RELANZAR BRAIN_LOG (variables de entorno)
+setlocal DisableDelayedExpansion
+set "PID=%BRAIN_PID%"
+set "NEW=%BRAIN_NEW%"
+set "DEST=%BRAIN_DEST%"
+set "STAGE=%BRAIN_STAGE%"
+set "RELANZAR=%BRAIN_RELANZAR%"
+set "LOG=%BRAIN_LOG%"
 set /a n=0
 :espera
 tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul
-if not errorlevel 1 (
-  set /a n+=1
-  if !n! GEQ 120 ( if defined LOG echo la app no se cerró: no se instala >> "%LOG%" & exit /b 1 )
-  timeout /t 1 /nobreak >nul
-  goto espera
-)
+if errorlevel 1 goto cerrada
+set /a n+=1
+if %n% GEQ 120 goto nocierra
+ping -n 2 127.0.0.1 >nul
+goto espera
+:nocierra
+if defined LOG echo la app no se cerro: no se instala>> "%LOG%"
+exit /b 1
+:cerrada
+rem los procesos auxiliares (GPU, ventanas) tardan un poco mas en soltar la carpeta
+ping -n 3 127.0.0.1 >nul
 set "BACKUP=%DEST%.anterior"
 if exist "%BACKUP%" rmdir /s /q "%BACKUP%"
-move "%DEST%" "%BACKUP%" >nul
-if errorlevel 1 ( if defined LOG echo no se pudo apartar la versión anterior >> "%LOG%" & goto relanza )
+set /a m=0
+:aparta
+move "%DEST%" "%BACKUP%" >nul 2>&1
+if not errorlevel 1 goto copia
+set /a m+=1
+if %m% GEQ 10 goto noaparta
+ping -n 2 127.0.0.1 >nul
+goto aparta
+:noaparta
+if defined LOG echo no se pudo apartar la version anterior (carpeta en uso)>> "%LOG%"
+goto relanza
+:copia
 robocopy "%NEW%" "%DEST%" /E /NFL /NDL /NJH /NJS /NP >nul
 if errorlevel 8 goto restaura
 if not exist "%DEST%\\Brain.exe" goto restaura
 rmdir /s /q "%BACKUP%"
-rem la carpeta temporal (con este mismo script) no se borra aquí: cmd lee el .cmd línea a línea; la app la limpia al arrancar (limpiaRestos)
-if defined LOG echo versión nueva instalada >> "%LOG%"
+rem la carpeta temporal (con este mismo script) no se borra aqui: cmd lee el .cmd linea a linea; la app la limpia al arrancar (limpiaRestos)
+if defined LOG echo version nueva instalada>> "%LOG%"
 goto relanza
 :restaura
 rmdir /s /q "%DEST%" 2>nul
 move "%BACKUP%" "%DEST%" >nul
-if defined LOG echo fallo al copiar: restaurada la versión anterior >> "%LOG%"
+if defined LOG echo fallo al copiar: restaurada la version anterior>> "%LOG%"
 :relanza
 if "%RELANZAR%"=="1" start "" "%DEST%\\Brain.exe"
 exit /b 0
@@ -124,17 +171,29 @@ async function preparar({ plat, arch, zip, esperada, exe, empaquetada, temp }) {
   const stage = path.join(temp || os.tmpdir(), 'brain-upd-' + crypto.randomBytes(5).toString('hex')), ex = await extraer(plat, zip, stage);
   if (!ex.ok) { fs.rmSync(stage, { recursive: true, force: true }); return ex; }
   const nueva = localizaNueva(plat, stage); if (!nueva) { fs.rmSync(stage, { recursive: true, force: true }); return { ok: false, msg: 'El .zip no contiene la aplicación esperada.' }; }
-  if (plat === 'darwin' && esperada) { const v = await versionApp(plat, nueva); if (v !== String(esperada).replace(/^v/i, '')) { fs.rmSync(stage, { recursive: true, force: true }); return { ok: false, msg: `La versión del .zip (${v || '?'}) no es la esperada (${esperada}).` }; } }
+  if (esperada) { const v = await versionApp(plat, nueva); if (v !== String(esperada).replace(/^v/i, '')) { fs.rmSync(stage, { recursive: true, force: true }); return { ok: false, msg: `La versión del .zip (${v || '?'}) no es la esperada (${esperada}).` }; } }
   const s = scriptDe(plat), script = path.join(stage, s.nombre); fs.writeFileSync(script, plat === 'win32' ? s.texto.replace(/\r?\n/g, '\r\n') : s.texto, { mode: 0o755 });   // .cmd con CRLF: con LF, cmd puede no encontrar las etiquetas de goto
   return { ok: true, stage, nueva, dest, script };
 }
 // Lanza el script en segundo plano, independiente de la app (que debe cerrarse enseguida)
-function lanzar({ plat, script, nueva, dest, stage, pid, relanzar, log, abrir }) {
-  const args = [String(pid), nueva, dest, stage, relanzar ? '1' : '0', abrir || '', log || ''];
+// Orden exacta con la que se lanza el script (aparte para poder probarla sin Windows)
+function comandoLanzar({ plat, script, nueva, dest, stage, pid, relanzar, log, abrir }, env = process.env) {
   // cwd: la carpeta temporal. Si heredara el de la app (en Windows suele ser su propia carpeta), no se podría apartar la versión anterior
   const cwd = path.dirname(script);
-  const p = plat === 'win32' ? spawn('cmd.exe', ['/c', script, ...args], { detached: true, stdio: 'ignore', windowsHide: true, cwd }) : spawn('/bin/bash', [script, ...args], { detached: true, stdio: 'ignore', cwd });
-  p.unref(); return p.pid;
+  if (plat === 'win32') {
+    if (/["%!^&|<>]/.test(String(script))) throw new Error('Ruta temporal no válida para el script de instalación');
+    // «/s /c ""ruta""»: cmd quita SOLO las comillas exteriores y queda "ruta" entera, con espacios. windowsVerbatimArguments: Node no añade comillas propias
+    return { cmd: 'cmd.exe', args: ['/d', '/s', '/c', '""' + script + '""'], opts: { detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true, cwd,
+      env: { ...env, BRAIN_PID: String(pid), BRAIN_NEW: String(nueva), BRAIN_DEST: String(dest), BRAIN_STAGE: String(stage), BRAIN_RELANZAR: relanzar ? '1' : '0', BRAIN_LOG: String(log || '') } } };
+  }
+  return { cmd: '/bin/bash', args: [script, String(pid), nueva, dest, stage, relanzar ? '1' : '0', abrir || '', log || ''], opts: { detached: true, stdio: 'ignore', cwd } };
 }
-function limpiaRestos(temp) { try { for (const n of fs.readdirSync(temp || os.tmpdir())) { if (!/^brain-upd-[0-9a-f]{10}$/.test(n)) continue; const f = path.join(temp || os.tmpdir(), n); if (Date.now() - fs.statSync(f).mtimeMs > 24 * 3600 * 1000) fs.rmSync(f, { recursive: true, force: true }); } } catch {} }
-module.exports = { _comandosExtraer: comandosExtraer, _extraer: extraer, carpetaApp, zipDeSistema, preparar, lanzar, limpiaRestos, scriptDe, ZIP_RE, _versionApp: versionApp, _localizaNueva: localizaNueva };
+// Lanza el script en segundo plano, independiente de la app (que debe cerrarse enseguida)
+function lanzar(d) { const c = comandoLanzar(d), p = spawn(c.cmd, c.args, c.opts); p.unref(); return p.pid; }
+// Borra las carpetas brain-upd-* que dejaron instalaciones anteriores (en Windows ~400 MB cada una). Al arrancar ya no hay ninguna en uso salvo,
+// como mucho, la del script que acaba de reabrir la app: por eso se respetan las de los últimos 10 minutos y las de `excepto`.
+function limpiaRestos(temp, excepto = [], margenMs = 10 * 60 * 1000) {
+  const dir = temp || os.tmpdir(), fuera = new Set((excepto || []).map(x => path.resolve(x)));
+  try { for (const n of fs.readdirSync(dir)) { if (!/^brain-upd-[0-9a-f]{10}$/.test(n)) continue; const f = path.join(dir, n); if (fuera.has(path.resolve(f))) continue; try { if (Date.now() - fs.statSync(f).mtimeMs > margenMs) fs.rmSync(f, { recursive: true, force: true }); } catch {} } } catch {}
+}
+module.exports = { comandoLanzar, _leeDeAsar: leeDeAsar, _comandosExtraer: comandosExtraer, _extraer: extraer, carpetaApp, zipDeSistema, preparar, lanzar, limpiaRestos, scriptDe, ZIP_RE, _versionApp: versionApp, _localizaNueva: localizaNueva };

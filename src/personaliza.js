@@ -64,6 +64,7 @@ function focoAlterna(on) {
   if (typeof COLOR !== 'undefined' && Object.keys(COLOR).length) { asigAplica(); asigRepinta(); }
   document.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key === '.') { e.preventDefault(); focoAlterna(); }
-    else if (e.key === 'Escape' && document.body.classList.contains('foco') && !document.querySelector('.pal')) focoAlterna(false);
+    // Escape solo sale del modo concentración si no lo está usando otra cosa (paleta, ventanas, visor de PDF, un campo de texto)
+    else if (e.key === 'Escape' && document.body.classList.contains('foco') && !document.querySelector('.pal, .ov:not([hidden]), #pdfp, #lock') && !(e.target && e.target.closest && e.target.closest('input, textarea, select, .xterm'))) focoAlterna(false);
   });
 })();
