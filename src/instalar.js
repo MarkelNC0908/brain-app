@@ -27,13 +27,33 @@ function comandosExtraer(plat, zip, stage, env = process.env) {
   return [{ cmd: 'unzip', args: ['-q', '-o', zip, '-d', stage] }];
 }
 const limpiaErr = (t) => String(t || '').replace(/\x1b\[[0-9;]*m/g, '').replace(/\s+/g, ' ').trim().slice(0, 300);
-async function extraer(plat, zip, stage, cmds) {
+// Borra una carpeta sin lanzar nunca. En Windows el antivirus bloquea unos segundos el Brain.exe recién extraído y rmSync daba
+// «EPERM, Permission denied» (1.0.24): ese error salía en lugar del motivo real del fallo. Reintenta y, si no puede, la deja
+// para limpiaRestos, que la borra al arrancar. Devuelve true si la carpeta ya no existe.
+function quita(dir) {
+  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch {}
+  try { return !fs.existsSync(dir); } catch { return false; }
+}
+// Extrae con el primer método que funcione. Cada intento parte de una carpeta vacía: si no se puede vaciar la del intento anterior,
+// usa una subcarpeta nueva (antes se reutilizaba la misma y un intento a medias podía romper el siguiente). Devuelve { ok, con, dir }.
+async function extraer(plat, zip, stage, cmds, log = () => {}) {
   fs.mkdirSync(stage, { recursive: true }); const fallos = [];
-  for (const c of cmds || comandosExtraer(plat, zip, stage)) {
+  const lista = cmds || comandosExtraer(plat, zip, stage);
+  let dir = stage;
+  for (let i = 0; i < lista.length; i++) {
+    let c = lista[i];
+    if (i > 0) {
+      if (!(quita(stage) && (fs.mkdirSync(stage, { recursive: true }), true))) {
+        dir = path.join(stage, 'intento-' + i); fs.mkdirSync(dir, { recursive: true });
+        log(`no se pudo vaciar la carpeta temporal; el intento ${i + 1} va a ${dir}`);
+        if (!cmds) c = comandosExtraer(plat, zip, dir)[i];
+      } else dir = stage;
+    }
+    const nombre = path.win32.basename(c.cmd);
+    log(`extrayendo con ${nombre}`);
     const r = await run(c.cmd, c.args, c.env ? { env: c.env } : undefined);
-    if (r.ok) return { ok: true, con: path.win32.basename(c.cmd) };
-    fallos.push(`${path.win32.basename(c.cmd)}: ${limpiaErr(r.err) || 'error'}`);
-    try { fs.rmSync(stage, { recursive: true, force: true }); fs.mkdirSync(stage, { recursive: true }); } catch {}   // lo que dejó a medias el intento anterior
+    if (r.ok) return { ok: true, con: nombre, dir };
+    fallos.push(`${nombre}: ${limpiaErr(r.err) || 'error'}`); log(`falló ${nombre}: ${limpiaErr(r.err) || 'error'}`);
   }
   return { ok: false, msg: 'No se pudo extraer el .zip' + (plat === 'linux' ? ' (¿está instalado «unzip»?)' : '') + ' · ' + fallos.join(' · ') };
 }
@@ -162,18 +182,31 @@ exit /b 0
 `;
 const scriptDe = (plat) => (plat === 'darwin' ? { nombre: 'instalar.sh', texto: SCRIPT_MAC } : plat === 'win32' ? { nombre: 'instalar.cmd', texto: SCRIPT_WIN } : { nombre: 'instalar.sh', texto: SCRIPT_LINUX });
 // zip: ruta del .zip descargado; esperada: versión que debe traer ('1.0.15'); exe: process.execPath. Devuelve { ok, stage, nueva, dest, script } o { ok:false, msg }
-async function preparar({ plat, arch, zip, esperada, exe, empaquetada, temp }) {
+async function preparar({ plat, arch, zip, esperada, exe, empaquetada, temp, log }) {
+  const anota = typeof log === 'function' ? (m) => { try { log(m); } catch {} } : () => {};
   if (!empaquetada) return { ok: false, msg: 'Solo se puede instalar en la aplicación instalada (no en «npm start»).' };
   if (!zipDeSistema(plat, arch)) return { ok: false, msg: 'No hay versión descargable para este sistema.' };
   const nombre = path.basename(String(zip)), m = nombre.match(ZIP_RE); if (!m || m[1] !== zipDeSistema(plat, arch) || !fs.existsSync(zip)) return { ok: false, msg: 'El fichero descargado no es el de este sistema.' };
   const dest = carpetaApp(plat, exe); if (!dest || !fs.existsSync(dest)) return { ok: false, msg: 'No encuentro dónde está instalada la aplicación.' };
   try { fs.accessSync(path.dirname(dest), fs.constants.W_OK); } catch { return { ok: false, msg: `No tengo permiso para escribir en ${path.dirname(dest)}. Instálala a mano o muévela a una carpeta tuya.` }; }
-  const stage = path.join(temp || os.tmpdir(), 'brain-upd-' + crypto.randomBytes(5).toString('hex')), ex = await extraer(plat, zip, stage);
-  if (!ex.ok) { fs.rmSync(stage, { recursive: true, force: true }); return ex; }
-  const nueva = localizaNueva(plat, stage); if (!nueva) { fs.rmSync(stage, { recursive: true, force: true }); return { ok: false, msg: 'El .zip no contiene la aplicación esperada.' }; }
-  if (esperada) { const v = await versionApp(plat, nueva); if (v !== String(esperada).replace(/^v/i, '')) { fs.rmSync(stage, { recursive: true, force: true }); return { ok: false, msg: `La versión del .zip (${v || '?'}) no es la esperada (${esperada}).` }; } }
-  const s = scriptDe(plat), script = path.join(stage, s.nombre); fs.writeFileSync(script, plat === 'win32' ? s.texto.replace(/\r?\n/g, '\r\n') : s.texto, { mode: 0o755 });   // .cmd con CRLF: con LF, cmd puede no encontrar las etiquetas de goto
-  return { ok: true, stage, nueva, dest, script };
+  const stage = path.join(temp || os.tmpdir(), 'brain-upd-' + crypto.randomBytes(5).toString('hex'));
+  // Ningún paso puede lanzar: si algo falla se devuelve el motivo real y la limpieza de la carpeta temporal nunca lo tapa
+  const fallo = (msg) => { if (!quita(stage)) anota(`no se pudo borrar ${stage}; se borrará al arrancar la app`); anota(msg); return { ok: false, msg }; };
+  anota(`carpeta temporal ${stage}`);
+  let ex; try { ex = await extraer(plat, zip, stage, undefined, anota); } catch (e) { return fallo('Al preparar la carpeta temporal: ' + limpiaErr(e && e.message || e)); }
+  if (!ex.ok) return fallo(ex.msg);
+  anota(`extraído con ${ex.con}`);
+  let nueva = ''; try { nueva = localizaNueva(plat, ex.dir); } catch (e) { return fallo('Al buscar la aplicación en el .zip: ' + limpiaErr(e && e.message || e)); }
+  if (!nueva) return fallo('El .zip no contiene la aplicación esperada.');
+  if (esperada) {
+    let v = ''; try { v = await versionApp(plat, nueva); } catch (e) { return fallo('Al leer la versión del .zip: ' + limpiaErr(e && e.message || e)); }
+    if (v !== String(esperada).replace(/^v/i, '')) return fallo(`La versión del .zip (${v || '?'}) no es la esperada (${esperada}).`);
+    anota(`versión ${v} comprobada`);
+  }
+  const s = scriptDe(plat), script = path.join(stage, s.nombre);
+  try { fs.writeFileSync(script, plat === 'win32' ? s.texto.replace(/\r?\n/g, '\r\n') : s.texto, { mode: 0o755 }); }   // .cmd con CRLF: con LF, cmd puede no encontrar las etiquetas de goto
+  catch (e) { return fallo('No se pudo escribir el script de instalación: ' + limpiaErr(e && e.message || e)); }
+  return { ok: true, stage, nueva, dest, script, con: ex.con };
 }
 // Lanza el script en segundo plano, independiente de la app (que debe cerrarse enseguida)
 // Orden exacta con la que se lanza el script (aparte para poder probarla sin Windows)
@@ -194,6 +227,6 @@ function lanzar(d) { const c = comandoLanzar(d), p = spawn(c.cmd, c.args, c.opts
 // como mucho, la del script que acaba de reabrir la app: por eso se respetan las de los últimos 10 minutos y las de `excepto`.
 function limpiaRestos(temp, excepto = [], margenMs = 10 * 60 * 1000) {
   const dir = temp || os.tmpdir(), fuera = new Set((excepto || []).map(x => path.resolve(x)));
-  try { for (const n of fs.readdirSync(dir)) { if (!/^brain-upd-[0-9a-f]{10}$/.test(n)) continue; const f = path.join(dir, n); if (fuera.has(path.resolve(f))) continue; try { if (Date.now() - fs.statSync(f).mtimeMs > margenMs) fs.rmSync(f, { recursive: true, force: true }); } catch {} } } catch {}
+  try { for (const n of fs.readdirSync(dir)) { if (!/^brain-upd-[0-9a-f]{10}$/.test(n)) continue; const f = path.join(dir, n); if (fuera.has(path.resolve(f))) continue; try { if (Date.now() - fs.statSync(f).mtimeMs > margenMs) quita(f); } catch {} } } catch {}
 }
-module.exports = { comandoLanzar, _leeDeAsar: leeDeAsar, _comandosExtraer: comandosExtraer, _extraer: extraer, carpetaApp, zipDeSistema, preparar, lanzar, limpiaRestos, scriptDe, ZIP_RE, _versionApp: versionApp, _localizaNueva: localizaNueva };
+module.exports = { _quita: quita, comandoLanzar, _leeDeAsar: leeDeAsar, _comandosExtraer: comandosExtraer, _extraer: extraer, carpetaApp, zipDeSistema, preparar, lanzar, limpiaRestos, scriptDe, ZIP_RE, _versionApp: versionApp, _localizaNueva: localizaNueva };

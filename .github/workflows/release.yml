@@ -71,6 +71,11 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: Compress-Archive -Path "dist/${{ matrix.carpeta }}" -DestinationPath "${{ matrix.zip }}"
+      # Lo mismo que el botón «Instalar» con el zip que se publica (extraer, localizar la app, comprobar la versión).
+      # Hasta la 1.0.24 no se probaba con el zip real de Windows y allí fallaba con «EPERM» (dato del alumno, 2026-11-29).
+      - name: Preparar la instalación con el zip real
+        shell: bash
+        run: node test/instalar-real.js "${{ matrix.zip }}"
       - name: Comprobar que el ayudante de la terminal sale ejecutable en el zip
         if: runner.os != 'Windows'
         shell: bash
