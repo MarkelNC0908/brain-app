@@ -198,7 +198,7 @@ async function refreshStatus() {
     if (s.state === 'ok') setLed('ok', `Al día con GitHub · ${ago(s.at)}`);
     else if (s.state === 'behind') setLed('behind', `${s.behind} novedad(es) en GitHub · pulsa ↻`);
     else if (s.state === 'nogit') setLed('', s.msg);
-    else if (s.state === 'ahead') setLed('ahead', s.pend ? `${s.pend} apunte(s) sin publicar` : `${s.ahead} commit(s) sin subir`);
+    else if (s.state === 'ahead') setLed('ahead', s.pend ? `${s.pend} nota(s) sin publicar: pulsa ⇪ «Publicar apuntes»` : `${s.ahead} commit(s) sin subir`);
     else setLed('err', s.msg);
   } catch (e) { setLed('err', 'Error al comprobar'); } finally { busy = false; }
 }
@@ -236,13 +236,13 @@ mGo.onclick = async () => {
   queue = []; paintQueue();
 };
 
-// ---- Publicar apuntes (commit + push solo de apuntes/*.md) ----
+// ---- Publicar apuntes (commit + push de apuntes/, entregas/ y fichas de asignatura; ver src/publicar.js) ----
 const pm = $('#pmodal'), pList = $('#p-list'), pGo = $('#p-go'), pRes = $('#p-res');
 async function openPush() {
   pm.hidden = false; pRes.classList.remove('err'); pRes.textContent = 'Buscando cambios…'; pList.replaceChildren(); pGo.disabled = true; $('#p-msg').value = '';
   let r; try { r = await window.brain.pushPreview(); } catch (e) { r = { ok: false, msg: String(e && e.message || e) }; }
   if (!r || !r.ok) { pRes.textContent = 'Error: ' + ((r && r.msg) || 'sin respuesta'); pRes.classList.add('err'); return; }
-  if (!r.files.length) { pRes.textContent = 'No hay apuntes nuevos ni modificados.'; return; }
+  if (!r.files.length) { pRes.textContent = 'No hay notas nuevas ni modificadas (apuntes, entregas ni fichas).'; return; }
   pList.replaceChildren(...r.files.map(f => el('li', f.warn ? 'w' : null, `${f.status} · ${f.path.replace('02-Asignaturas/', '')}${f.warn ? '  ⚠ parece contener una clave o contraseña' : ''}`)));
   pRes.textContent = r.files.some(f => f.warn) ? 'Posibles credenciales: no publiques datos sensibles.' : ''; pGo.disabled = false;
 }

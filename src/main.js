@@ -678,21 +678,13 @@ async function estadoGit() {
 }
 ipcMain.handle('git:status', (e) => (fromWin(e) ? estado() : { state: 'err', msg: 'No permitido' }));
 
-// ---- Publicar apuntes: commit + push SOLO de 02-Asignaturas/*/apuntes/**/*.md ----
-const PATHSPEC = ':(glob)02-Asignaturas/*/apuntes/**/*.md';
+// ---- Publicar apuntes: commit + push SOLO de apuntes/, entregas/ y la ficha de cada asignatura (ver src/publicar.js) ----
+const PUB = require('./publicar.js'), PATHSPECS = PUB.PATHSPECS;
 const SOSPECHA = /-----BEGIN [A-Z ]*PRIVATE KEY|AKIA[0-9A-Z]{16}|(?:password|passwd|secret|api[_-]?key|token)\s*[:=]\s*\S{6,}/i;
 async function cambiosApuntes() {
-  const files = [];
   // execFile directo: git() hace trim() y comería el espacio inicial del estado ' M'
-  const raw = (await new Promise((res, rej) => execFile(GIT, ['-c', 'core.quotePath=false', 'status', '--porcelain', '-z', '-uall', '--', PATHSPEC], gitOpts(30000), (e, so) => e ? rej(new Error(String(e.message))) : res(so || '')))).split('\0').filter(Boolean);
-  for (let i = 0; i < raw.length; i++) {
-    const st = raw[i].slice(0, 2).trim(), f = raw[i].slice(3);
-    if (/^[RC]/.test(st)) i++;               // entrada extra con el nombre antiguo
-    let warn = false;
-    try { warn = SOSPECHA.test(fs.readFileSync(path.join(vault, f), 'utf8')); } catch {}
-    files.push({ path: f, status: st === '??' ? 'nuevo' : st === 'D' ? 'borrado' : 'modificado', warn });
-  }
-  return files;
+  const raw = await new Promise((res, rej) => execFile(GIT, ['-c', 'core.quotePath=false', 'status', '--porcelain', '-z', '-uall', '--', ...PATHSPECS], gitOpts(30000), (e, so) => e ? rej(new Error(String(e.message))) : res(so || '')));
+  return PUB.parseEstado(raw, (f) => SOSPECHA.test(fs.readFileSync(path.join(vault, f), 'utf8')));
 }
 ipcMain.handle('push:preview', async (e) => { if (!fromWin(e)) return { ok: false, msg: 'No permitido' }; if (!L.esBrain(vault)) return { ok: false, msg: 'Publicar apuntes solo está disponible en carpetas con estructura de Brain' }; try { return { ok: true, files: await cambiosApuntes() }; } catch (e) { return { ok: false, msg: String(e.message || e) }; } });
 const NET = /resolve host|unable to access|Could not read|timed out|Connection/i;
@@ -702,10 +694,10 @@ async function publicar(message) {
   if (!L.esBrain(vault)) return { ok: false, msg: 'Publicar apuntes solo está disponible en carpetas con estructura de Brain' };
   try {
     const files = await cambiosApuntes();
-    if (!files.length) return { ok: true, msg: 'No hay apuntes nuevos que publicar' };
-    const msg = (String(message || '').trim() || `apuntes: ${files.length} nota(s) actualizada(s) desde Brain`).slice(0, 200);
-    let r = await git(['add', '-A', '--', PATHSPEC]); if (r.err) return { ok: false, msg: 'git add: ' + r.out };
-    r = await git(['commit', '-m', msg, '--', PATHSPEC]); if (r.err) return { ok: false, msg: 'git commit: ' + r.out.slice(0, 200) };
+    if (!files.length) return { ok: true, msg: 'No hay notas nuevas que publicar (apuntes, entregas ni fichas)' };
+    const msg = (String(message || '').trim() || PUB.mensaje(files)).slice(0, 200);
+    let r = await git(['add', '-A', '--', ...PATHSPECS]); if (r.err) return { ok: false, msg: 'git add: ' + r.out };
+    r = await git(['commit', '-m', msg, '--', ...PATHSPECS]); if (r.err) return { ok: false, msg: 'git commit: ' + r.out.slice(0, 200) };
     r = await conReintentos(['push']);
     if (r.err && /rejected|non-fast-forward|fetch first/i.test(r.out)) {      // remoto con commits nuevos: rebase de la rama y reintento (nunca force)
       const rb = await conReintentos(['pull', '--rebase', '--autostash']);
@@ -715,7 +707,7 @@ async function publicar(message) {
     if (r.err) return { ok: false, msg: 'Commit hecho en local, pero el push falló: ' + r.out.slice(-200) };
     const h = (await git(['rev-parse', '--short', 'HEAD'])).out;
     envia('vault:changed');
-    return { ok: true, msg: `Publicados ${files.length} apunte(s) en GitHub (${h})` };
+    return { ok: true, msg: `Publicadas ${files.length} nota(s) en GitHub (${h})` };
   } catch (e) { return { ok: false, msg: String(e.message || e) }; }
 }
 
