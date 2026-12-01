@@ -15,13 +15,26 @@ async function ajax(ctx, api, metodo, args) {
   const r = await api.fetch(`/lib/ajax/service.php?sesskey=${sk}&info=${metodo}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify([{ index: 0, methodname: metodo, args }]) });
   if (!r.ok) throw new Error(`Moodle respondió ${r.status}`);
   const j = await r.json(), x = Array.isArray(j) ? j[0] : j;
+  // Sesión caducada (p. ej. al reiniciar la app: la cookie de Moodle es de sesión): Moodle lo dice con este código; se pide iniciar sesión
+  if (x && x.error && x.exception && /^(servicerequireslogin|requireloginerror|invalidsesskey)$/.test(x.exception.errorcode || '')) { ctx._sk = null; throw new NeedLogin('login'); }
   if (!x || x.error) throw new Error((x && x.exception && x.exception.message) || 'Moodle devolvió un error');
   return x.data;
 }
 const limpiaNombre = (n) => String(n || '').replace(/\s+(is due|vence|está en fecha de entrega|cierra|closes|opens|abre|está previsto)\.?$/i, '').trim();
+// Moodle solo admite limitnum entre 1 y 50 («Limit must be between 1 and 50», visto en el Moodle de la UCM): se pide por páginas
+// de 50 y se sigue desde el último evento (aftereventid), con un máximo de 4 páginas
+const POR_PAGINA = 50, MAX_PAGINAS = 4;
 async function eventos(ctx, api, desdeMs) {
-  const d = await ajax(ctx, api, 'core_calendar_get_action_events_by_timesort', { timesortfrom: unix(desdeMs), limitnum: 100, limittononsuspendedevents: true });
-  return (d && d.events) || [];
+  const todos = []; let despues = 0;
+  for (let i = 0; i < MAX_PAGINAS; i++) {
+    const args = { timesortfrom: unix(desdeMs), limitnum: POR_PAGINA, limittononsuspendedevents: true };
+    if (despues) args.aftereventid = despues;
+    const d = await ajax(ctx, api, 'core_calendar_get_action_events_by_timesort', args), ev = (d && d.events) || [];
+    todos.push(...ev);
+    if (ev.length < POR_PAGINA || !ev[ev.length - 1].id) break;
+    despues = ev[ev.length - 1].id;
+  }
+  return todos;
 }
 
 module.exports = {
