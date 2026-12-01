@@ -34,6 +34,31 @@ async function cursos() {
 }
 
 // ---- ficheros nuevos ----
+// Fecha con la que un elemento entra en la ventana de días: la más reciente entre creación y modificación. Los cursos copiados de
+// años anteriores traen elementos «creados» hace años que el profesor publica ahora (Blackboard avisa «Se ha añadido nuevo contenido
+// a su curso» y solo cambia la fecha de modificación): con la de creación se quedaban fuera (HE, diciembre de 2026).
+const fechaElemento = (it) => [it.created, it.modified].filter(Boolean).sort().pop() || '';
+// Ficheros metidos dentro del cuerpo de un documento de Ultra: no son adjuntos (la API de adjuntos no los devuelve), van como
+// <a data-bbfile="{…linkName, mimeType…}" href="https://<campus>/bbcswebdav/…/xid-…">. Solo se aceptan enlaces del propio campus,
+// para no mandar la sesión a otro sitio.
+const EXT_MIME = { 'application/pdf': '.pdf', 'application/zip': '.zip', 'application/x-zip-compressed': '.zip', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation': '.pptx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx', 'text/plain': '.txt' };
+const desEnt = (s) => String(s || '').replace(/&quot;/g, '"').replace(/&#0*39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+function embebidos(body, campus) {
+  const out = [], vistos = new Set();
+  for (const m of String(body || '').matchAll(/<a\b[^>]*\bdata-bbfile\s*=\s*("[^"]*"|'[^']*')[^>]*>/gi)) {
+    const tag = m[0]; let j = {};
+    try { j = JSON.parse(desEnt(m[1].slice(1, -1))); } catch {}
+    const hm = tag.match(/\bhref\s*=\s*("[^"]*"|'[^']*')/i);
+    const url = desEnt(hm ? hm[1].slice(1, -1) : '') || j.resourceUrl || '';
+    if (!campus || !url.startsWith(campus.replace(/\/+$/, '') + '/')) continue;
+    const xid = (url.match(/\/(xid-[\w-]+)/) || [])[1] || url.replace(/[?#].*$/, '');
+    if (vistos.has(xid)) continue; vistos.add(xid);
+    let nombre = String(j.linkName || j.displayName || '').trim() || 'fichero';
+    if (!/\.[a-z0-9]{2,5}$/i.test(nombre) && EXT_MIME[j.mimeType]) nombre += EXT_MIME[j.mimeType];
+    out.push({ xid, url, nombre, mime: j.mimeType || '' });
+  }
+  return out;
+}
 async function ficheros(vault, cs, desde) {
   const out = [];
   for (const c of cs) {
@@ -42,24 +67,29 @@ async function ficheros(vault, cs, desde) {
     const pila = [{ id: null, ruta: '' }];
     while (pila.length) {
       const { id, ruta } = pila.pop();
-      const items = await paginas(`/learn/api/public/v1/courses/${c.courseId}/contents${id ? `/${id}/children` : ''}?limit=100&fields=id,title,created,hasChildren,contentHandler`);
+      const items = await paginas(`/learn/api/public/v1/courses/${c.courseId}/contents${id ? `/${id}/children` : ''}?limit=100&fields=id,title,created,modified,hasChildren,contentHandler,body`);
       for (const it of items) {
-        const h = (it.contentHandler || {}).id || '';
+        const h = (it.contentHandler || {}).id || '', fecha = fechaElemento(it);
         if (it.hasChildren || h === 'resource/x-bb-folder') { pila.push({ id: it.id, ruta: (ruta ? ruta + '/' : '') + it.title }); continue; }
         if (/externallink|blti-link/.test(h)) {   // enlaces y herramientas externas: solo interesan los que llevan a vídeos (YouTube, Panopto, Collaborate…)
           const url = (it.contentHandler || {}).url || '', key = `${c.courseId}/${it.id}/enlace`;
-          if (it.created && it.created >= desde && !hechos.has(key) && (HOSTS_VIDEO.test(url) || HOSTS_VIDEO.test(it.title || '') || /blti/.test(h) && HOSTS_VIDEO.test(url + ' ' + (it.title || ''))))
-            out.push({ id: key, tipo: 'enlace', video: true, sigla: c.sigla, courseId: c.courseId, nombre: it.title || 'Vídeo', url: url || `${CTX.campus}/ultra/courses/${c.courseId}/outline`, curso: c.nombre, ruta, creado: it.created, enEntrada: false, ingestado: !!url && brain.includes(norm(url)) });
+          if (fecha && fecha >= desde && !hechos.has(key) && (HOSTS_VIDEO.test(url) || HOSTS_VIDEO.test(it.title || '') || /blti/.test(h) && HOSTS_VIDEO.test(url + ' ' + (it.title || ''))))
+            out.push({ id: key, tipo: 'enlace', video: true, sigla: c.sigla, courseId: c.courseId, nombre: it.title || 'Vídeo', url: url || `${CTX.campus}/ultra/courses/${c.courseId}/outline`, curso: c.nombre, ruta, creado: fecha, enEntrada: false, ingestado: !!url && brain.includes(norm(url)) });
           continue;
         }
-        if (!it.created || it.created < desde || /courselink/.test(h)) continue;
+        if (!fecha || fecha < desde || /courselink/.test(h)) continue;
+        for (const e of embebidos(it.body, CTX.campus)) {   // ficheros dentro del cuerpo (documentos de Ultra)
+          const key = `${c.courseId}/${it.id}/${e.xid}`; if (hechos.has(key)) continue;
+          const n = norm(e.nombre);
+          out.push({ id: key, sigla: c.sigla, courseId: c.courseId, contentId: it.id, url: e.url, nombre: e.nombre, ruta, creado: fecha, mime: e.mime, video: esVideo(e.nombre, e.mime), size: 0, enEntrada: entrada.includes(n), ingestado: brain.includes(n) });
+        }
         let atts = []; try { atts = (await api(`/learn/api/public/v1/courses/${c.courseId}/contents/${it.id}/attachments`)).results || []; } catch (e) { if (e instanceof NeedLogin) throw e; }
         for (const a of atts) {
           const key = `${c.courseId}/${it.id}/${a.id}`; if (hechos.has(key)) continue;
           const n = norm(a.fileName || it.title), enEntrada = entrada.includes(n), ingestado = brain.includes(n);
           const nombre = a.fileName || it.title, video = esVideo(nombre, a.mimeType); let size = 0;
           if (video) { try { const hd = await session.fromPartition(CTX.partition).fetch(`${CTX.campus}/learn/api/public/v1/courses/${c.courseId}/contents/${it.id}/attachments/${a.id}/download`, { method: 'HEAD', credentials: 'include', signal: AbortSignal.timeout(6000) }); size = +(hd.headers.get('content-length') || 0); } catch {} }   // tamaño (si el servidor lo da)
-          out.push({ id: key, sigla: c.sigla, courseId: c.courseId, contentId: it.id, attId: a.id, nombre, ruta, creado: it.created, mime: a.mimeType || '', video, size, enEntrada, ingestado });
+          out.push({ id: key, sigla: c.sigla, courseId: c.courseId, contentId: it.id, attId: a.id, nombre, ruta, creado: fecha, mime: a.mimeType || '', video, size, enEntrada, ingestado });
         }
       }
     }
@@ -68,7 +98,9 @@ async function ficheros(vault, cs, desde) {
 }
 let abortar = null, onProg = null;
 async function descargar(vault, f, idx, n) {
-  const r = await session.fromPartition(CTX.partition).fetch(`${CTX.campus}/learn/api/public/v1/courses/${f.courseId}/contents/${f.contentId}/attachments/${f.attId}/download`, { credentials: 'include', signal: abortar && abortar.signal });
+  // embebido en un documento: su enlace bbcswebdav del campus (redirige a la descarga firmada); adjunto: la API de adjuntos
+  const u = f.url && !f.attId ? f.url : `${CTX.campus}/learn/api/public/v1/courses/${f.courseId}/contents/${f.contentId}/attachments/${f.attId}/download`;
+  const r = await session.fromPartition(CTX.partition).fetch(u, { credentials: 'include', signal: abortar && abortar.signal });
   const ct = r.headers.get('content-type') || '';
   if (!r.ok || ct.includes('text/html')) throw new Error(`El campus no entregó el fichero (HTTP ${r.status})`);
   return guardarStream(vault, f.sigla, f.nombre, r, { ruta: f.ruta, signal: abortar && abortar.signal, onProgress: (h, t) => onProg && onProg({ nombre: f.nombre, hecho: h, total: t, idx, n }) });
@@ -216,4 +248,4 @@ async function notasLeer(vault) {
   })().finally(() => { leyendoNotas = null; });
   return leyendoNotas;
 }
-module.exports = { init, notasEstado, notasLeer, _filaNota: filaNota, _cambiosNotas: cambiosNotas, _limpiaFilas: limpiaFilas, escanear, aplicar, cancelar, setProgreso, _parseNotas: parseNotas, _casar: casar, _isoFecha: isoFecha, _cambios: cambios };
+module.exports = { init, notasEstado, notasLeer, _filaNota: filaNota, _cambiosNotas: cambiosNotas, _limpiaFilas: limpiaFilas, escanear, aplicar, cancelar, setProgreso, _parseNotas: parseNotas, _casar: casar, _isoFecha: isoFecha, _cambios: cambios, _embebidos: embebidos, _fechaElemento: fechaElemento, _ficheros: ficheros, _init: (ctx) => { CTX = ctx; hechos = new Set(); } };
