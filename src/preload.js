@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld('brain', {
   onTermToggle: (cb) => ipcRenderer.on('ui:term', cb),
   dashMove: (card, col, nota) => ipcRenderer.invoke('dash:move', card, col, nota),
   bbiScan: () => ipcRenderer.invoke('bbi:scan'),
+  bbiCrearCarpetas: (ids) => ipcRenderer.invoke('bbi:carpetas', ids),
   bbiCancel: () => ipcRenderer.invoke('bbi:cancel'),
   onBBIProgress: (cb) => ipcRenderer.on('bbi:progress', (_e, p) => cb(p)),
   bbiApply: (f, c, d) => ipcRenderer.invoke('bbi:apply', f, c, d),

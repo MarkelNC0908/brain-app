@@ -10,7 +10,10 @@ function api({ total = 0, error = null }) {
   const llamadas = [];
   return { llamadas, fetch: async (u, o = {}) => {
     if (u === '/my/') return { url: 'https://m.test/moodle/my/', ok: true, text: async () => 'M.cfg = {"sesskey":"abc123"}' };
-    const args = JSON.parse(o.body)[0].args; llamadas.push(args);
+    if (!u.startsWith('/lib/ajax')) return { ok: true, url: 'https://m.test/moodle' + u, text: async () => '' };   // páginas de curso (foro de avisos): vacías
+    const pet = JSON.parse(o.body)[0], args = pet.args;
+    if (!error && pet.methodname !== 'core_calendar_get_action_events_by_timesort') return { ok: true, json: async () => [{ error: false, data: { courses: [] } }] };
+    llamadas.push(args);
     if (error) return { ok: true, json: async () => [{ error: true, exception: { message: 'msg', errorcode: error } }] };
     if (args.limitnum > 50 || args.limitnum < 1) return { ok: true, json: async () => [{ error: true, exception: { message: 'Limit must be between 1 and 50 (inclusive)', errorcode: 'limitnum' } }] };
     const desde = args.aftereventid || 0, ev = [];

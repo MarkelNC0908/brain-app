@@ -755,6 +755,23 @@ function ingPanel() {
     body.append(el('div', 'ih', 'Notas, estados y plazos → entregas del Brain'));
     if (!r.cambios.length) body.append(el('div', 'dsub', `Las notas, estados y plazos de ${campusNombre()} coinciden con tus datos.`));
     for (const c of r.cambios) fila('c', c.id, `${c.sigla.toUpperCase()} · ${c.titulo} → ${NM[c.col]}${c.nota ? ' ' + c.nota : ''}`, c.tipo === 'crear' ? (c.pendiente ? (c.vencida ? `Sin entregar en el campus y el plazo pasó el ${c.card.fecha}: márcala si aún cuenta` : c.sinFecha ? 'Sin entregar en el campus y sin fecha: se creará en «Por hacer»' : `Sin entregar en el campus (plazo ${c.card.fecha}): se creará en «Por hacer»`) : c.plazo ? 'Plazo del campus que aún no tienes: se creará su entrega' : 'No existe: se creará su nota de entrega') : `Ahora: ${NM[c.antes] || c.antes}${c.bb !== c.titulo ? ` · en el campus: «${c.bb}»` : ''}`, c.tipo === 'crear' ? (c.vencida ? 'plazo vencido' : c.pendiente ? 'sin entregar' : 'nueva') : '');
+    if ((r.avisos || []).length) P.append(el('p', 'note', '⚠ ' + r.avisos.join(' · ')));
+    if ((r.sinCasar || []).length && window.brain.bbiCrearCarpetas) {   // cursos del campus sin carpeta de asignatura: se ofrecen crear (solo en una carpeta de apuntes, no en un Brain)
+      const caja = el('div', 'ibody'), elegidos = new Set(r.sinCasar.map(c => c.courseId));
+      caja.append(el('div', 'ih', `Cursos de ${campusNombre()} sin carpeta de asignatura (${r.sinCasar.length}): sus ficheros y plazos no se pueden traer hasta que tengan una`));
+      for (const c of r.sinCasar) {
+        const row = el('label', 'irow'), cb = el('input'); cb.type = 'checkbox'; cb.checked = true; cb.onchange = () => { cb.checked ? elegidos.add(c.courseId) : elegidos.delete(c.courseId); crear.disabled = !elegidos.size; };
+        const d = el('div'); d.append(document.createTextNode('📁 ' + c.carpeta), el('small', null, `curso: ${c.nombre}`)); row.append(cb, d); caja.append(row);
+      }
+      const crear = el('button', 'pri', 'Crear las carpetas marcadas'), nota = el('span', 'note', 'Se crea una carpeta por curso (con su subcarpeta entregas/) dentro de tu carpeta de apuntes. No se borra ni se cambia nada.');
+      crear.onclick = async () => {
+        crear.disabled = true; const x = await window.brain.bbiCrearCarpetas([...elegidos]).catch(e => ({ ok: false, msg: String(e.message || e) }));
+        if (!x || !x.ok) { nota.textContent = 'No se pudieron crear: ' + ((x && x.msg) || 'error'); crear.disabled = false; return; }
+        nota.textContent = `Creadas ${x.creadas.length}${x.errores.length ? ' · ' + x.errores.join(' · ') : ''}. Volviendo a revisar el campus…`;
+        abrirIngesta();
+      };
+      const fb = el('div', 'row'); fb.append(crear, nota); caja.append(fb); P.append(caja);
+    }
     const todo = (on) => { body.querySelectorAll('input[type=checkbox]').forEach(cb => { cb.checked = on; }); ing.sel = new Set(on ? [...ing.r.ficheros.map(f => 'f:' + f.id), ...ing.r.cambios.map(c => 'c:' + c.id)] : []); act(); };
     const bar = el('div', 'row'), b1 = el('button', null, 'Marcar todo'), b2 = el('button', null, 'Desmarcar todo');
     b1.onclick = () => todo(true); b2.onclick = () => todo(false);
@@ -845,6 +862,7 @@ const ntEstado = (i) => i.estadoTxt || (i.col === 'done' ? (i.nota != null ? 'Ca
 const ntFmt = (x) => String(+x.toFixed(2)).replace('.', ',');
 const ntCls = (p) => (p < 0.5 ? 'bad' : p < 0.7 ? 'mid' : 'ok');
 const ntHayBB = () => !!(ntBB && ntBB.cursos && ntBB.cursos.length);
+const ntCampus = () => (ntBB && ntBB.campus) || 'Blackboard';   // Moodle y Canvas también leen notas (campus.js); Blackboard no manda «campus»
 function showNotas(push = true) {
   view = 'notas'; current = null;
   if (push && hist[hp] !== '@notas') { hist = hist.slice(0, hp + 1); hist.push('@notas'); hp = hist.length - 1; }
@@ -857,7 +875,7 @@ function showNotas(push = true) {
 }
 async function leeNotasBB() {
   if (ntLeyendo || !window.brain.notasLeer) return; ntLeyendo = true; ntMsg = ''; ntLogin = false; if (view === 'notas') drawNotas();
-  try { const r = await window.brain.notasLeer(); if (r && r.ok) ntBB = r; else if (r && r.login) { ntLogin = true; ntMsg = 'Inicia sesión en Blackboard para leer tus notas'; } else ntMsg = (r && r.msg) || 'No se pudieron leer las notas'; } catch (e) { ntMsg = String(e.message || e); }
+  try { const r = await window.brain.notasLeer(); if (r && r.ok) ntBB = r; else if (r && r.login) { ntLogin = true; ntMsg = `Inicia sesión en ${ntCampus()} para leer tus notas`; } else ntMsg = (r && r.msg) || 'No se pudieron leer las notas'; } catch (e) { ntMsg = String(e.message || e); }
   ntLeyendo = false; if (view === 'notas') drawNotas();
 }
 // Filas con la misma forma sea cual sea la fuente
@@ -880,7 +898,7 @@ function drawNotas() {
   if (bb) {   // barra de estado de Blackboard
     const bar = el('div', 'ia-bar'), cls = ntLeyendo ? 'busy' : ntLogin ? 'warn' : ntMsg ? 'err' : hayBB ? 'ok' : 'warn';
     const hora = ntBB.leido ? 'leído ' + new Date(ntBB.leido).toLocaleString('es-ES', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'sin leer todavía';
-    bar.append(el('i', 'led ' + cls), el('b', null, 'Blackboard'), el('span', 'ia-mut', ntLeyendo ? 'Leyendo tus notas…' : (ntMsg || hora)));
+    bar.append(el('i', 'led ' + cls), el('b', null, ntCampus()), el('span', 'ia-mut', ntLeyendo ? 'Leyendo tus notas…' : (ntMsg || hora)));
     if (ntLogin) { const l = el('button', 'pri', 'Iniciar sesión (⚙ Ajustes)'); l.onclick = () => showAjustes(); const r = el('button', null, 'Reintentar'); r.onclick = () => { ntLogin = false; leeNotasBB(); }; bar.append(l, r); }
     else { const r = el('button', null, '↻ Actualizar'); r.disabled = ntLeyendo; r.onclick = leeNotasBB; bar.append(r); }
     doc.append(bar);
@@ -888,10 +906,10 @@ function drawNotas() {
   const items = ntItems();
   if (!items.length) {
     if (!hayBB && !dash) { doc.append(el('p', 'dsub', 'Calculando…')); return; }
-    doc.append(el('p', 'dsub', bb ? (ntLeyendo ? 'Un momento: se están leyendo las notas de cada asignatura.' : 'Todavía no hay notas leídas de Blackboard. Pulsa «Actualizar» (si te pide sesión, inicia sesión en Blackboard).') : 'Aún no hay entregas ni exámenes en tu Brain. Cuando haya notas de entregas, aparecerán aquí.')); return;
+    doc.append(el('p', 'dsub', bb ? (ntLeyendo ? 'Un momento: se están leyendo las notas de cada asignatura.' : `Todavía no hay notas leídas de ${ntCampus()}. Pulsa «Actualizar» (si te pide sesión, inicia sesión en ${ntCampus()}).`) : 'Aún no hay entregas ni exámenes en tu Brain. Cuando haya notas de entregas, aparecerán aquí.')); return;
   }
   const sig = Object.keys(NOMBRES).filter(k => items.some(i => i.sigla.toLowerCase() === k) || (hayBB && ntBB.cursos.some(c => String(c.sigla).toLowerCase() === k))), cal = items.filter(i => i.nota != null && i.max);
-  doc.append(el('p', 'dsub', `${cal.length} notas de ${items.length} entregas y exámenes. ` + (hayBB ? 'Datos tal como los muestra Blackboard (solo lectura). ' : 'Datos del Brain' + (dash && dash.ultimaActualizacion ? ' actualizado el ' + dash.ultimaActualizacion : '') + ': no se han leído de Blackboard. ') + 'La media es simple (sin ponderar por peso).'));
+  doc.append(el('p', 'dsub', `${cal.length} notas de ${items.length} entregas y exámenes. ` + (hayBB ? `Datos tal como los muestra ${ntCampus()} (solo lectura). ` : 'Datos del Brain' + (dash && dash.ultimaActualizacion ? ' actualizado el ' + dash.ultimaActualizacion : '') + `: no se han leído de ${ntCampus()}. `) + 'La media es simple (sin ponderar por peso).'));
   const chips = el('div', 'chips'), chip = (txt, on, fn) => { const b = el('button', 'chip' + (on ? ' on' : ''), txt); b.onclick = fn; chips.append(b); };
   chip('Todas', !ntSigla, () => { ntSigla = ''; drawNotas(); });
   for (const k of sig) { const g = items.filter(i => i.sigla.toLowerCase() === k && i.nota != null && i.max), m = g.length ? g.reduce((a, i) => a + i.nota / i.max * 10, 0) / g.length : null; chip(`${k.toUpperCase()}${m != null ? ' · ' + ntFmt(m) : ''}`, ntSigla === k, () => { ntSigla = k; drawNotas(); }); }
@@ -903,7 +921,7 @@ function drawNotas() {
     const h = el('div', 'nt-h'), mt = media(cs); h.append(el('i'), el('b', null, NOMBRES[k] || k.toUpperCase()), el('span', 'nt-n', `${cs.length} calificadas de ${todos.length}`));
     if (mt != null) h.append(el('span', 'nt-avg ' + ntCls(mt / 10), 'Media ' + ntFmt(mt))); sec.append(h);
     if (typeof notasExtras === 'function' && todos.length) notasExtras(sec, k, todos, h);
-    if (!todos.length) sec.append(el('p', 'nt-vacio', 'Blackboard no muestra elementos calificables en esta asignatura (todavía no hay nada publicado o evaluable).'));
+    if (!todos.length) sec.append(el('p', 'nt-vacio', `${ntCampus()} no muestra elementos calificables en esta asignatura (todavía no hay nada publicado o evaluable).`));
     for (const [tit, esEx] of [['Exámenes y tests', true], ['Trabajos y prácticas', false]]) {
       let g = todos.filter(i => ntEsExamen(i) === esEx); if (ntSolo) g = g.filter(i => i.nota != null && i.max); if (!g.length) continue;
       const m2 = media(g.filter(i => i.nota != null && i.max)), gh = el('div', 'nt-g'); gh.append(el('span', null, tit), el('span', 'nt-n', `${g.length}`)); if (m2 != null) gh.append(el('span', 'nt-n', '· media ' + ntFmt(m2))); sec.append(gh);

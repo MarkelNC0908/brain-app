@@ -438,6 +438,7 @@ ipcMain.handle('msg:enviar', async (e, d) => {   // solo desde la ventana de la 
 });
 ipcMain.handle('msg:login', (e) => { if (!fromWin(e)) return { ok: false }; diag.info('mensajes', 'pulsado abrir Blackboard desde Mensajes'); return mensajesMod.abrir(() => { mensajesMod.check({ silencioso: true, onCambio: avisaMensajes }).then(avisaMensajes); }); });
 ipcMain.handle('bbi:scan', (e) => (fromWin(e) && vault ? cur.ingesta.escanear(vault, hoyISO()) : { ok: false, msg: 'No permitido' }));
+ipcMain.handle('bbi:carpetas', (e, ids) => (fromWin(e) && vault && cur.ingesta.crearCarpetas && Array.isArray(ids) ? cur.ingesta.crearCarpetas(vault, ids.map(String).slice(0, 100)) : { ok: false, msg: 'No permitido' }));
 ipcMain.handle('bbi:apply', (e, f, c, d) => (fromWin(e) && vault ? cur.ingesta.aplicar(vault, hoyISO(), Array.isArray(f) ? f : [], Array.isArray(c) ? c : [], Array.isArray(d) ? d : []) : { ok: false, msg: 'No permitido' }));
 ipcMain.handle('bbi:cancel', (e) => { if (fromWin(e)) cur.ingesta.cancelar(); });
 ipcMain.handle('bb:state', (e) => (fromWin(e) ? cur.avisos.state() : null));

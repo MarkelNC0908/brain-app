@@ -102,7 +102,7 @@ function build(vault, hoy, io) {
       const t = io.read(s + '/entregas/' + f), fm = front(t);
       if (fm.updated) updates.push(fm.updated);
       if (fm.type !== 'entrega') continue;
-      const titulo = clean((fm.title || f).replace(/^[A-Z]+\s*·\s*(Entrega\s*·\s*)?/, ''));
+      const titulo = clean((fm.title || f).replace(/^[A-Z0-9][A-Z0-9-]*\s*·\s*(Entrega\s*·\s*)?/, ''));   // la sigla de una carpeta de apuntes lleva guiones («GESTION-DE-R»)
       const st = (fm.status || '').toLowerCase(), g = grade(fm.grade);
       const col = /calific|corregid/.test(st) ? 'done' : /entregad/.test(st) ? 'sent' : /curso/.test(st) ? 'doing' : /pendiente|todo|por-hacer/.test(st) ? 'todo' : (g ? 'done' : 'todo');
       const gg = col === 'done' ? g : null;   // una nota guardada no cuenta si la tarjeta se movió fuera de Corregido

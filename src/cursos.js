@@ -23,4 +23,12 @@ function siglaDeCurso(nombreCurso, asig) {
   }
   return ms >= 0.5 ? mejor : '';
 }
-module.exports = { asignaturas, siglaDeCurso };
+// Nombre de carpeta para un curso del campus: sin grupo, turno, grado ni paréntesis («POLITICA TURISTICA Grado en Turismo - Grupo A» → «Politica turistica»),
+// en minúsculas con mayúscula inicial si venía todo en mayúsculas y sin caracteres que no valen en un nombre de carpeta (Windows incluido)
+function nombreCarpeta(nombreCurso) {
+  let n = String(nombreCurso || '').replace(/\([^)]*\)?/g, ' ').split(/\s+-\s+|\s(?=(?:grupo|group|turno|grado en|grado|m[aá]ster en|doble grado)\b)/i)[0];
+  n = n.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '');
+  if (n && n === n.toUpperCase()) n = n.charAt(0) + n.slice(1).toLowerCase();
+  return (n || 'Asignatura').slice(0, 80).trim();
+}
+module.exports = { asignaturas, siglaDeCurso, nombreCarpeta };

@@ -58,8 +58,10 @@ function guardarEnlaces(vault, sigla, enlaces) {
 }
 // ---- cruce de entregas y notas del campus con las del Brain ----
 const isoFecha = (s) => { const m = (s || '').match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/); if (!m) return ''; const y = m[3].length === 2 ? '20' + m[3] : m[3]; return `${y}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`; };
-const toks = (s) => norm(s).replace(/ud[\s-]*(\d)/g, 'ud$1').replace(/[^a-z0-9]+/g, ' ').split(' ').filter(t => t.length > 1);
-const clave = (s) => { const m = norm(s).match(/(test|actividad|practica|juego|quiz|tarea|entrega|defensa|examen)\s*(?:ud[\s-]*)?(\d+[a-z]?)/); return m ? m[1] + m[2] : ''; };
+// Los números de una cifra cuentan («Entrega caso 1» y «Entrega caso 4» son entregas distintas; antes se quedaban en «entrega caso» y se confundían)
+const toks = (s) => norm(s).replace(/ud[\s-]*(\d)/g, 'ud$1').replace(/[^a-z0-9]+/g, ' ').split(' ').filter(t => t.length > 1 || /\d/.test(t)).map(t => (/^\d+$/.test(t) ? String(+t) : t));
+// Clave «tipo + número» de una entrega. Admite una palabra en medio («Entrega caso 4», «Práctica nº 2») y el caso numerado de Moodle («Caso 01»); el número sin ceros a la izquierda
+const clave = (s) => { const m = norm(s).match(/(test|actividad|practica|juego|quiz|tarea|entrega|defensa|examen|caso)\s*(?:(?:caso|n[o.]?|numero|num|parte)\s*)?(?:ud[\s-]*)?(\d+)([a-z]?)\b/); return m ? m[1] + (+m[2]) + m[3] : ''; };
 function jaccard(a, b) { const A = new Set(toks(a)), B = new Set(toks(b)); let n = 0; A.forEach(t => B.has(t) && n++); return n / ((A.size + B.size - n) || 1); }
 const dias = (a, b) => Math.abs((new Date(a) - new Date(b)) / 864e5);
 const num = (t) => { const m = (t || '').match(/(\d+(?:[.,]\d+)?)\s*\/\s*(\d+(?:[.,]\d+)?)/); return m ? [parseFloat(m[1].replace(',', '.')), parseFloat(m[2].replace(',', '.'))] : null; };

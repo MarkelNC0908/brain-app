@@ -2,7 +2,7 @@
 // y le da la misma interfaz de «avisos» e «ingesta» que usa la app.
 const { session, BrowserWindow, Notification } = require('electron');
 const fs = require('fs');
-const { asignaturas, siglaDeCurso } = require('./cursos');
+const { asignaturas, siglaDeCurso, nombreCarpeta } = require('./cursos');
 const M = require('./matcher');
 const dashboard = require('./dashboard');
 const { NeedLogin } = require('./lms-comun');
@@ -74,15 +74,55 @@ function crear(ad) {
   // ---------------- INGESTA (ficheros, notas y plazos) ----------------
   let ctx = null, hechos = new Set(), ultimo = null, abortar = null, onProg = null, genI = 0;
   const saveH = () => { try { if (ctx) fs.writeFileSync(ctx.ingestaFile, JSON.stringify({ hechos: [...hechos].slice(-1500) })); } catch {} };
+  // Pantalla «Notas» con campus que no son Blackboard (Moodle, Canvas): mismo formato y misma caché (notasFile, fuera del Brain) que bbingest.
+  // Solo lectura. La primera lectura es el punto de partida: no avisa de notas «nuevas».
+  let notasCache = null, leyendoNotas = null;
+  const BB = () => require('./bbingest');   // reutiliza filaNota y cambiosNotas (mismo formato de filas que la pantalla ya pinta)
+  function notasEstado() {
+    if (!ctx || !ad.notas) return { status: 'no-aplica' };
+    if (!ad.configurado(ctx)) return { status: 'sin-campus', campus: ad.etiqueta };
+    if (!notasCache) { try { notasCache = JSON.parse(fs.readFileSync(ctx.notasFile, 'utf8')); } catch { notasCache = { cursos: [], leido: null }; } }
+    return { status: notasCache.leido ? 'ok' : 'nunca', campus: ad.etiqueta, leido: notasCache.leido, ultimosCambios: notasCache.ultimosCambios || null, cursos: notasCache.cursos || [] };
+  }
+  async function notasLeer(vault) {
+    if (!ctx || !ad.notas) return { ok: false, msg: `${ad.etiqueta} no ofrece notas` };
+    if (!ad.configurado(ctx)) return { ok: false, msg: 'Añade la URL de tu campus en el perfil' };
+    if (leyendoNotas) return leyendoNotas;
+    const c0 = ctx, g = genI;
+    leyendoNotas = (async () => {
+      notasEstado(); const a = api(c0), asig = asignaturas(vault), out = [], avisosN = [];
+      try {
+        const cursos = (await ad.cursos(c0, a)).map(c => ({ ...c, sigla: siglaDeCurso(c.nombre, asig) })).filter(c => c.sigla);
+        if (!cursos.length) return { ok: false, msg: `Ningún curso de ${ad.etiqueta} coincide con tus asignaturas: crea una carpeta por asignatura (en «Ingestar novedades» puedes crearlas a partir de tus cursos)` };
+        for (const c of cursos) {
+          try { out.push({ sigla: c.sigla, nombre: c.nombre, filas: (await ad.notas(c0, a, c, { todas: true })).map(BB()._filaNota) }); }
+          catch (e) { if (e instanceof NeedLogin) throw e; avisosN.push(`${c.sigla.toUpperCase()}: ${e.message}`); }
+        }
+        if (g !== genI || c0 !== ctx) return { ok: false, msg: 'Se cambió de perfil durante la lectura' };
+        const cambiosN = notasCache && notasCache.leido ? BB()._cambiosNotas(notasCache.cursos, out) : [];
+        notasCache = { leido: new Date().toISOString(), cursos: out, ultimosCambios: cambiosN.length ? { fecha: new Date().toISOString(), lista: cambiosN } : (notasCache && notasCache.ultimosCambios) || null };
+        try { fs.writeFileSync(c0.notasFile, JSON.stringify(notasCache)); } catch {}
+        return { ok: true, avisos: avisosN, cambios: cambiosN, ...notasEstado() };
+      } catch (e) { return e instanceof NeedLogin ? { ok: false, login: true } : { ok: false, msg: String(e.message || e) }; }
+    })().finally(() => { leyendoNotas = null; });
+    return leyendoNotas;
+  }
   const ingesta = {
-    init(c) { genI++; if (abortar) try { abortar.abort(); } catch {} ctx = c; hechos = new Set(); ultimo = null; try { hechos = new Set(JSON.parse(fs.readFileSync(c.ingestaFile, 'utf8')).hechos || []); } catch {} },
+    init(c) { genI++; if (abortar) try { abortar.abort(); } catch {} ctx = c; hechos = new Set(); ultimo = null; notasCache = null; try { hechos = new Set(JSON.parse(fs.readFileSync(c.ingestaFile, 'utf8')).hechos || []); } catch {} },
+    ...(ad.notas && ad.cursos ? { notasEstado, notasLeer } : {}),
     async escanear(vault, hoy) {
       ultimo = null;
       if (!ctx || !ad.configurado(ctx)) return { ok: false, msg: ad.sinSesion ? 'Añade la dirección de tu calendario iCal en el perfil' : 'Añade la URL de tu campus en el perfil' };
       const a = api(ctx), asig = asignaturas(vault), g = genI, c0 = ctx;
       try {
-        let cursos = [], ficheros = [], cambios = [], avisosTxt = [];
-        if (ad.cursos) cursos = (await ad.cursos(c0, a)).map(c => ({ ...c, sigla: siglaDeCurso(c.nombre, asig) })).filter(c => c.sigla);
+        let cursos = [], ficheros = [], cambios = [], avisosTxt = [], sinCasar = [];
+        if (ad.cursos) {
+          const todos = (await ad.cursos(c0, a)).map(c => ({ ...c, sigla: siglaDeCurso(c.nombre, asig) }));
+          cursos = todos.filter(c => c.sigla);
+          // Cursos del campus sin carpeta de asignatura: la pantalla ofrece crearlas (antes salía una lista vacía sin explicación)
+          sinCasar = todos.filter(c => !c.sigla).map(c => ({ courseId: c.courseId, nombre: c.nombre, carpeta: nombreCarpeta(c.nombre) }));
+          if (sinCasar.length && !L.esBrain(vault)) avisosTxt.push(cursos.length ? `${sinCasar.length} curso(s) de ${ad.etiqueta} no coinciden con ninguna carpeta de asignatura` : `Ningún curso de ${ad.etiqueta} coincide con las carpetas de tu carpeta de apuntes`);
+        }
         if (ad.ficheros) {
           const desde = new Date(Date.now() - VENTANA_DIAS * 864e5).toISOString(), propias = {};
           for (const f of await ad.ficheros(c0, a, cursos, desde)) {
@@ -104,8 +144,19 @@ function crear(ad) {
         }
         cambios.forEach((x, i) => { x.id = 'c' + i; });
         if (g !== genI || c0 !== ctx) return { ok: false, msg: 'Se cambió de perfil durante la revisión' };
-        ultimo = { ficheros, cambios }; return { ok: true, ficheros, cambios, avisos: avisosTxt };
+        ultimo = { ficheros, cambios, sinCasar }; return { ok: true, ficheros, cambios, avisos: avisosTxt, sinCasar: L.esBrain(vault) ? [] : sinCasar };
       } catch (e) { return e instanceof NeedLogin ? { ok: false, login: true } : { ok: false, msg: String(e.message || e) }; }
+    },
+    // Crea en una carpeta de apuntes (no en un Brain) una subcarpeta por cada curso elegido de la última revisión. Nunca borra ni sobrescribe.
+    crearCarpetas(vault, ids) {
+      if (!ultimo || !ultimo.sinCasar) return { ok: false, msg: 'Primero hay que revisar el campus' };
+      if (L.esBrain(vault)) return { ok: false, msg: 'En un Brain las asignaturas se crean en 02-Asignaturas con su ficha' };
+      const creadas = [], errores = [];
+      for (const c of ultimo.sinCasar.filter(x => ids.includes(x.courseId))) {
+        const dir = require('path').join(vault, c.carpeta);
+        try { if (fs.existsSync(dir)) errores.push(`${c.carpeta}: ya existe`); else { fs.mkdirSync(require('path').join(dir, 'entregas'), { recursive: true }); creadas.push(c.carpeta); } } catch (e) { errores.push(`${c.carpeta}: ${e.message}`); }   // con «entregas/» la carpeta ya cuenta como asignatura aunque aún no tenga apuntes
+      }
+      return { ok: true, creadas, errores };
     },
     cancelar() { if (abortar) abortar.abort(); },
     setProgreso(cb) { onProg = cb; },
