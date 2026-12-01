@@ -263,11 +263,11 @@ const actFile = () => (profile ? profiles.datos(profile).act : null);
 let actToken = '';   // si no hay llavero: solo en memoria
 const actLee = async () => { let j = {}; try { j = JSON.parse(fs.readFileSync(actFile(), 'utf8')); } catch {} let token = actToken; if (!token && j.token) { try { const { safeStorage } = require('electron'); if (await safeStorage.isAsyncEncryptionAvailable()) token = (await safeStorage.decryptStringAsync(Buffer.from(j.token, 'base64'))).result; } catch {} } return { repo: j.repo || actualizarMod.REPO_DEFECTO, token, propio: !!j.repo }; };
 // Ajustes del perfil que necesita el proceso principal (p. ej. avisar de notas nuevas). Solo claves conocidas.
-const AJUSTES_OK = { avisoNotas: 'boolean', atajoRapido: 'boolean' };
+const AJUSTES_OK = { avisoNotas: 'boolean', atajoRapido: 'boolean', ingestaAuto: 'boolean' };
 const TEMAS = { auto: 'system', claro: 'light', oscuro: 'dark' };
-const leeAjustes = () => { let j = {}; try { j = JSON.parse(fs.readFileSync(profiles.datos(profile).ajustes, 'utf8')); } catch {} return { avisoNotas: j.avisoNotas !== false, atajoRapido: j.atajoRapido === true, tema: TEMAS[j.tema] ? j.tema : 'auto' }; };
+const leeAjustes = () => { let j = {}; try { j = JSON.parse(fs.readFileSync(profiles.datos(profile).ajustes, 'utf8')); } catch {} return { avisoNotas: j.avisoNotas !== false, atajoRapido: j.atajoRapido === true, ingestaAuto: j.ingestaAuto === true, tema: TEMAS[j.tema] ? j.tema : 'auto' }; };   // ingestaAuto: desactivada salvo que se encienda
 const aplicaTema = () => { try { nativeTheme.themeSource = profile ? TEMAS[leeAjustes().tema] : 'system'; } catch {} };   // el tema elegido cambia también el color de la ventana y la preferencia del sistema que ve la página   // avisoNotas: activado salvo que se apague
-ipcMain.handle('ajustes:get', (e) => (fromWin(e) && profile ? { ok: true, ...leeAjustes() } : { ok: false }));
+ipcMain.handle('ajustes:get', (e) => (fromWin(e) && profile ? { ok: true, ...leeAjustes(), ingestaAutoDisponible: !!cur.ingesta.auto, campusNombre: campusMod.TIPOS[profiles.tipoDe(profile)] || 'campus' } : { ok: false }));
 ipcMain.handle('ajustes:set', (e, patch) => {
   if (!fromWin(e) || !profile || !patch || typeof patch !== 'object') return { ok: false }; const a = leeAjustes();
   for (const [k, t] of Object.entries(AJUSTES_OK)) if (typeof patch[k] === t) a[k] = patch[k];
@@ -324,8 +324,22 @@ ipcMain.handle('fondos:importar', (e, l) => (fromWin(e) ? fondosMod.importar(fon
 async function revisarNotas() {
   if (!vault || !profile || !cur.ingesta.notasLeer || !leeAjustes().avisoNotas) return;
   const r = await cur.ingesta.notasLeer(vault).catch(() => null); if (!r || !r.ok || !r.cambios || !r.cambios.length) return;
-  try { if (Notification.isSupported()) { const n = new Notification({ title: r.cambios.length > 1 ? `${r.cambios.length} notas nuevas en Blackboard` : 'Nota nueva en Blackboard', body: r.cambios.slice(0, 3).map(c => `${String(c.sigla).toUpperCase()}: ${c.nombre} → ${c.notaTexto}${c.antes ? ' (antes ' + c.antes + ')' : ''}`).join('\n') }); n.on('click', () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); win.webContents.send('ui:notas'); } }); n.show(); } } catch {}
+  try { if (Notification.isSupported()) { const n = new Notification({ title: r.cambios.length > 1 ? `${r.cambios.length} notas nuevas en ${campusMod.TIPOS[profiles.tipoDe(profile)] || 'el campus'}` : `Nota nueva en ${campusMod.TIPOS[profiles.tipoDe(profile)] || 'el campus'}`, body: r.cambios.slice(0, 3).map(c => `${String(c.sigla).toUpperCase()}: ${c.nombre} → ${c.notaTexto}${c.antes ? ' (antes ' + c.antes + ')' : ''}`).join('\n') }); n.on('click', () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); win.webContents.send('ui:notas'); } }); n.show(); } } catch {}
   if (win && !win.isDestroyed()) win.webContents.send('notas:cambio');
+}
+// Ingesta automática (Ajustes › Avisos, desactivada por defecto; Moodle, Canvas e iCal): a los 5 min de abrir el perfil, cada 3 h y al cerrar
+// la ventana de inicio de sesión. Trae lo que el panel «Ingestar novedades» marca por defecto (nunca las entregas vencidas) y avisa de lo que trajo.
+// Necesita la sesión del campus: si no la hay, solo lo anota en el Registro (el aviso de «Inicia sesión» ya lo da la revisión del campus).
+async function ingestaAuto(motivo) {
+  if (!vault || !profile || !cur.ingesta.auto || !leeAjustes().ingestaAuto) return;
+  const p0 = profile, r = await cur.ingesta.auto(vault, hoyISO()).catch(err => ({ ok: false, msg: String(err && err.message || err) }));
+  if (profile !== p0) return;
+  if (!r.ok) { diag[r.login || r.ocupado ? 'info' : 'aviso']('ingesta', `automática (${motivo}): ${r.login ? 'falta iniciar sesión en el campus' : r.ocupado ? 'había una ingesta en curso: se deja para la próxima' : r.msg}`); return; }
+  const nF = r.descargados.length, nC = r.cambios.length, nE = r.enlaces || 0;
+  diag.info('ingesta', `automática (${motivo}): ${nF} fichero(s), ${nE} enlace(s), ${nC} cambio(s) de entregas y notas${r.errores.length ? ', ' + r.errores.length + ' error(es)' : ''}${r.sinCasar ? `, ${r.sinCasar} curso(s) sin carpeta` : ''}`);
+  if (!nF && !nC && !nE) return;
+  try { if (Notification.isSupported()) { const partes = [nF && `${nF} fichero${nF > 1 ? 's' : ''}`, nE && `${nE} vídeo${nE > 1 ? 's' : ''} (enlace)`, nC && `${nC} cambio${nC > 1 ? 's' : ''} en entregas y notas`].filter(Boolean); const n = new Notification({ title: 'Novedades del campus traídas', body: partes.join(' · ') + (r.errores.length ? ` · ${r.errores.length} con error (mira Avisos)` : '') }); n.on('click', () => { if (win && !win.isDestroyed()) { win.show(); win.focus(); win.webContents.send('ui:avisos'); } }); n.show(); } } catch {}
+  if (win && !win.isDestroyed()) win.webContents.send('vault:changed');
 }
 // Captura rápida (atajo global opcional): ventana pequeña para apuntar una duda o un apunte suelto sin abrir la app entera
 const rapidaMod = require('./rapida'), { globalShortcut } = require('electron');
@@ -452,7 +466,7 @@ ipcMain.handle('bb:login', (e) => {
   try {
     const r = cur.avisos.abrir(() => {
       diag.info('sesion', 'ventana cerrada: se comprueba la sesión');
-      revisarBB(true).then(s => diag[s && s.status === 'ok' ? 'info' : 'aviso']('sesion', `resultado: ${s ? s.status + ' · ' + s.msg : 'sin estado'}`)).catch(err => diag.error('sesion', err));
+      revisarBB(true).then(s => { diag[s && s.status === 'ok' ? 'info' : 'aviso']('sesion', `resultado: ${s ? s.status + ' · ' + s.msg : 'sin estado'}`); if (s && s.status === 'ok') ingestaAuto('tras iniciar sesión'); }).catch(err => diag.error('sesion', err));
       mensajesMod.check({ silencioso: true, onCambio: avisaMensajes }).then(avisaMensajes).catch(() => {});
       if (win && !win.isDestroyed()) win.webContents.send('ui:sesion');
     });
@@ -472,7 +486,7 @@ function activar(p) {
   mensajesMod.init({ activo: profiles.tipoDe(p) === 'blackboard', campus: p.campusUrl, partition: d.partition, stateFile: d.mensajes, asignaturas: asig });
   cur.ingesta.setProgreso(prog => { if (win && !win.isDestroyed()) win.webContents.send('bbi:progress', prog); });   // progreso de descargas grandes (vídeos)
   setVault(p.vault);
-  timers.push(setTimeout(() => { avisarEntregas(); revisarBB(false); }, 20000), setTimeout(() => revisarMensajes(true), 60000), setTimeout(revisarNotas, 120000), setInterval(revisarNotas, 3 * 60 * 60 * 1000), setInterval(avisarEntregas, 60 * 60 * 1000), setInterval(() => revisarBB(false), 30 * 60 * 1000), setInterval(() => revisarMensajes(false), 30 * 60 * 1000));
+  timers.push(setTimeout(() => { avisarEntregas(); revisarBB(false); }, 20000), setTimeout(() => revisarMensajes(true), 60000), setTimeout(revisarNotas, 120000), setInterval(revisarNotas, 3 * 60 * 60 * 1000), setTimeout(() => ingestaAuto('al abrir'), 5 * 60 * 1000), setInterval(() => ingestaAuto('cada 3 h'), 3 * 60 * 60 * 1000), setInterval(avisarEntregas, 60 * 60 * 1000), setInterval(() => revisarBB(false), 30 * 60 * 1000), setInterval(() => revisarMensajes(false), 30 * 60 * 1000));
   lanzaSync();
   aplicaAtajo(); aplicaTema();
 }

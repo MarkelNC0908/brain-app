@@ -745,7 +745,7 @@ function ingPanel() {
       const d = el('div'); d.append(document.createTextNode(titulo)); if (tag) d.append(el('span', 't', tag)); d.append(el('small', null, sub)); if (extra) d.append(extra);
       row.append(cb, d); body.append(row);
     };
-    body.append(el('div', 'ih', 'Ficheros nuevos → _entrada de cada asignatura'));
+    body.append(el('div', 'ih', modoVault === 'carpeta' ? 'Ficheros nuevos → carpeta de cada asignatura (los de una carpeta o tarea del curso, en una subcarpeta con su nombre)' : 'Ficheros nuevos → _entrada de cada asignatura'));
     if (!arch.length) body.append(el('div', 'dsub', 'Nada nuevo en los últimos 45 días (o ya descargado).'));
     for (const f of arch) fila('f', f.id, `${f.video ? '🎬 ' : ''}${f.sigla.toUpperCase()} · ${f.nombre}`, `${f.ruta || 'raíz del curso'}${f.creado ? ' · creado ' + f.creado.slice(0, 10) : ''}${f.size ? ' · ' + fmtTam(f.size) : ''}`, f.ingestado ? 'ya aparece en tus apuntes' : f.enEntrada ? 'ya en _entrada' : f.video && !ing.sel.has('f:' + f.id) ? 'vídeo: márcalo para bajarlo' : '');
     if (enl.length) {

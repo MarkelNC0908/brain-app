@@ -27,10 +27,20 @@ const esVideo = (nombre, mime) => VIDEO.test(String(nombre || '')) || /^video\//
 const HOSTS_VIDEO = /youtu\.?be|vimeo|panopto|echo360|kaltura|bbcollab|collaborate|stream\.microsoft|sharepoint\.com.*\/video|loom\.com|mediasite|ensemble|yuja|vídeo|video|grabaci|recording|clase grabada/i;
 const LIMITE = 8 * 1024 * 1024 * 1024;   // 8 GB por fichero
 const fmtTam = (b) => !b ? '' : b >= 1073741824 ? (b / 1073741824).toFixed(1).replace('.', ',') + ' GB' : (Math.round(b / 1048576) || 1) + ' MB';
-// Guarda una respuesta HTTP en 02-Asignaturas/<sigla>/_entrada/ por trozos (un vídeo no cabe en memoria), con progreso y cancelación.
+// Guarda una respuesta HTTP en la carpeta de dirDestino (en un Brain, 02-Asignaturas/<sigla>/_entrada/) por trozos (un vídeo no cabe en memoria), con progreso y cancelación.
 // Nunca sobrescribe, comprueba el espacio libre y no deja ficheros a medias si se corta o se cancela.
+// Carpeta donde se guarda un fichero del campus. En un Brain, _entrada/ (de ahí lo procesa Claude a apuntes).
+// En una carpeta de apuntes (sin Brain) _entrada/ no se ve en la app, así que va a la carpeta de la asignatura y, si el fichero
+// venía de una carpeta o una tarea del curso, a una subcarpeta con ese nombre (máx. 3 niveles, nombres saneados, nunca fuera de la asignatura)
+function dirDestino(vault, sigla, ruta) {
+  if (L.esBrain(vault)) return L.dirEntrada(vault, sigla);
+  const base = L.dirAsignatura(vault, sigla); if (!base) return null;
+  const partes = String(ruta || '').split(/[\/]+/).map(x => seguro(x).replace(/^[.\s]+|[.\s]+$/g, '').slice(0, 80)).filter(x => x && x !== 'fichero' && !/^_?entrada$|^entregas$/i.test(x)).slice(0, 3);
+  const dir = path.resolve(base, ...partes);
+  return dir === base || dir.startsWith(base + path.sep) ? dir : base;
+}
 async function guardarStream(vault, sigla, nombre, resp, opt = {}) {
-  const dir = L.dirEntrada(vault, sigla); if (!dir) throw new Error('Asignatura no válida'); fs.mkdirSync(dir, { recursive: true });
+  const dir = dirDestino(vault, sigla, opt.ruta); if (!dir) throw new Error('Asignatura no válida'); fs.mkdirSync(dir, { recursive: true });
   const total = +(resp.headers.get('content-length') || 0);
   if (total > LIMITE) throw new Error('Fichero de más de 8 GB: descárgalo a mano');
   try { const st = fs.statfsSync(dir); if (total && total > st.bavail * st.bsize - 200 * 1024 * 1024) throw new Error('No hay espacio suficiente en el disco para este fichero'); } catch (e) { if (/espacio/.test(e.message)) throw e; }
@@ -112,4 +122,4 @@ function cambios(vault, hoy, filas, sigla) {
   return out;
 }
 
-module.exports = { esVideo, HOSTS_VIDEO, fmtTam, guardarStream, guardarEnlaces, norm, textoBrain, seguro, guardarFichero, isoFecha, casar, cambios, num, jaccard, clave };
+module.exports = { esVideo, HOSTS_VIDEO, fmtTam, guardarStream, dirDestino, guardarEnlaces, norm, textoBrain, seguro, guardarFichero, isoFecha, casar, cambios, num, jaccard, clave };

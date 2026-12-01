@@ -71,7 +71,7 @@ async function descargar(vault, f, idx, n) {
   const r = await session.fromPartition(CTX.partition).fetch(`${CTX.campus}/learn/api/public/v1/courses/${f.courseId}/contents/${f.contentId}/attachments/${f.attId}/download`, { credentials: 'include', signal: abortar && abortar.signal });
   const ct = r.headers.get('content-type') || '';
   if (!r.ok || ct.includes('text/html')) throw new Error(`El campus no entregó el fichero (HTTP ${r.status})`);
-  return guardarStream(vault, f.sigla, f.nombre, r, { signal: abortar && abortar.signal, onProgress: (h, t) => onProg && onProg({ nombre: f.nombre, hecho: h, total: t, idx, n }) });
+  return guardarStream(vault, f.sigla, f.nombre, r, { ruta: f.ruta, signal: abortar && abortar.signal, onProgress: (h, t) => onProg && onProg({ nombre: f.nombre, hecho: h, total: t, idx, n }) });
 }
 
 // ---- notas y estados (página «Libro de calificaciones» de cada curso) ----

@@ -72,7 +72,7 @@ function crear(ad) {
   };
 
   // ---------------- INGESTA (ficheros, notas y plazos) ----------------
-  let ctx = null, hechos = new Set(), ultimo = null, abortar = null, onProg = null, genI = 0;
+  let ctx = null, hechos = new Set(), ultimo = null, abortar = null, onProg = null, genI = 0, ocupado = null;   // ocupado: 'manual' o 'auto' (no se cruzan)
   const saveH = () => { try { if (ctx) fs.writeFileSync(ctx.ingestaFile, JSON.stringify({ hechos: [...hechos].slice(-1500) })); } catch {} };
   // Pantalla «Notas» con campus que no son Blackboard (Moodle, Canvas): mismo formato y misma caché (notasFile, fuera del Brain) que bbingest.
   // Solo lectura. La primera lectura es el punto de partida: no avisa de notas «nuevas».
@@ -107,45 +107,71 @@ function crear(ad) {
     })().finally(() => { leyendoNotas = null; });
     return leyendoNotas;
   }
+  // Lee el campus y prepara la lista de ficheros y cambios (no toca «ultimo»: la usan la revisión manual y la automática)
+  async function leer(vault, hoy) {
+    if (!ctx || !ad.configurado(ctx)) return { ok: false, msg: ad.sinSesion ? 'Añade la dirección de tu calendario iCal en el perfil' : 'Añade la URL de tu campus en el perfil' };
+    const a = api(ctx), asig = asignaturas(vault), g = genI, c0 = ctx;
+    try {
+      let cursos = [], ficheros = [], cambios = [], avisosTxt = [], sinCasar = [];
+      if (ad.cursos) {
+        const todos = (await ad.cursos(c0, a)).map(c => ({ ...c, sigla: siglaDeCurso(c.nombre, asig) }));
+        cursos = todos.filter(c => c.sigla);
+        // Cursos del campus sin carpeta de asignatura: la pantalla ofrece crearlas (antes salía una lista vacía sin explicación)
+        sinCasar = todos.filter(c => !c.sigla).map(c => ({ courseId: c.courseId, nombre: c.nombre, carpeta: nombreCarpeta(c.nombre) }));
+        if (sinCasar.length && !L.esBrain(vault)) avisosTxt.push(cursos.length ? `${sinCasar.length} curso(s) de ${ad.etiqueta} no coinciden con ninguna carpeta de asignatura` : `Ningún curso de ${ad.etiqueta} coincide con las carpetas de tu carpeta de apuntes`);
+      }
+      if (ad.ficheros) {
+        const desde = new Date(Date.now() - VENTANA_DIAS * 864e5).toISOString(), propias = {};
+        for (const f of await ad.ficheros(c0, a, cursos, desde)) {
+          if (hechos.has(f.id)) continue;
+          const cache = propias[f.sigla] ||= { brain: M.textoBrain(vault, f.sigla), entrada: (() => { try { return fs.readdirSync(L.dirEntrada(vault, f.sigla)).map(M.norm); } catch { return []; } })() };
+          const n = M.norm(f.nombre); ficheros.push({ ...f, video: f.video || M.esVideo(f.nombre), enEntrada: cache.entrada.includes(n), ingestado: cache.brain.includes(n) || (!!f.url && f.tipo === 'enlace' && cache.brain.includes(M.norm(f.url))) });
+        }
+        ficheros.sort((x, y) => (x.creado < y.creado ? 1 : -1));
+      }
+      if (ad.notas) for (const c of cursos) { try { cambios.push(...M.cambios(vault, hoy, await ad.notas(c0, a, c), c.sigla)); } catch (e) { if (e instanceof NeedLogin) throw e; avisosTxt.push(`${c.sigla.toUpperCase()}: ${e.message}`); } }
+      if (ad.plazos) {   // plazos que el campus anuncia y el Brain aún no tiene: se proponen como entregas «Por hacer»
+        const items = dashboard.build(vault, hoy).items;
+        for (const p of await ad.plazos(c0, a, cursos, asig)) {
+          if (!p.sigla || !p.fecha || p.fecha < hoy) continue; const S = p.sigla.toUpperCase();
+          const fila = { nombre: p.titulo, fecha: p.fecha.split('-').reverse().join('/') };
+          if (M.casar(fila, items.filter(i => i.sigla === S)) || cambios.some(c => c.sigla === p.sigla && M.jaccard(c.titulo, p.titulo) >= 0.6)) continue;
+          cambios.push({ tipo: 'crear', sigla: p.sigla, titulo: p.titulo, col: 'todo', nota: '', card: { sigla: S, titulo: p.titulo, fecha: p.fecha, fuente: 'campus' }, bb: p.titulo, plazo: true });
+        }
+      }
+      cambios.forEach((x, i) => { x.id = 'c' + i; });
+      if (g !== genI || c0 !== ctx) return { ok: false, msg: 'Se cambió de perfil durante la revisión' };
+      return { ok: true, ficheros, cambios, avisos: avisosTxt, sinCasar };
+    } catch (e) { return e instanceof NeedLogin ? { ok: false, login: true } : { ok: false, msg: String(e.message || e) }; }
+  }
+  async function aplicarSel(vault, hoy, lista, idsF, idsC, descartar) {
+    const res = { descargados: [], errores: [], cambios: [], descartados: 0, enlaces: 0 }, a = api(ctx);
+    abortar = new AbortController();
+    const sel = lista.ficheros.filter(f => idsF.includes(f.id)), bajar = sel.filter(f => f.tipo !== 'enlace'); let k = 0;
+    for (const f of bajar) {
+      k++;
+      try {
+        const d = await ad.descargar(ctx, a, f, abortar.signal);   // { resp, nombre }: se guarda por trozos, con progreso y cancelación
+        res.descargados.push(await M.guardarStream(vault, f.sigla, d.nombre || f.nombre, d.resp, { ruta: f.ruta, signal: abortar.signal, onProgress: (h, t) => onProg && onProg({ nombre: f.nombre, hecho: h, total: t, idx: k, n: bajar.length }) })); hechos.add(f.id);
+      } catch (e) { if (e instanceof NeedLogin) return { ok: false, login: true }; res.errores.push(`${f.nombre}: ${abortar.signal.aborted ? 'cancelada' : e.message}`); if (abortar.signal.aborted) break; }
+    }
+    const porAsig = {}; for (const f of sel.filter(f => f.tipo === 'enlace')) (porAsig[f.sigla] ||= []).push(f);
+    for (const [sg, lst] of Object.entries(porAsig)) { try { res.enlaces += M.guardarEnlaces(vault, sg, lst).n; lst.forEach(f => hechos.add(f.id)); } catch (e) { res.errores.push(`enlaces de ${sg}: ${e.message}`); } }
+    abortar = null;
+    for (const c of lista.cambios.filter(c => idsC.includes(c.id))) {
+      try { dashboard.move(vault, c.card, c.col, c.nota, hoy, c.tipo === 'crear' ? { creada: true } : undefined); res.cambios.push(`${c.sigla.toUpperCase()} · ${c.titulo}`); } catch (e) { res.errores.push(`${c.titulo}: ${e.message}`); }
+    }
+    for (const f of lista.ficheros.filter(f => descartar.includes(f.id))) { hechos.add(f.id); res.descartados++; }
+    saveH(); res.ok = true; return res;
+  }
   const ingesta = {
     init(c) { genI++; if (abortar) try { abortar.abort(); } catch {} ctx = c; hechos = new Set(); ultimo = null; notasCache = null; try { hechos = new Set(JSON.parse(fs.readFileSync(c.ingestaFile, 'utf8')).hechos || []); } catch {} },
     ...(ad.notas && ad.cursos ? { notasEstado, notasLeer } : {}),
     async escanear(vault, hoy) {
-      ultimo = null;
-      if (!ctx || !ad.configurado(ctx)) return { ok: false, msg: ad.sinSesion ? 'Añade la dirección de tu calendario iCal en el perfil' : 'Añade la URL de tu campus en el perfil' };
-      const a = api(ctx), asig = asignaturas(vault), g = genI, c0 = ctx;
-      try {
-        let cursos = [], ficheros = [], cambios = [], avisosTxt = [], sinCasar = [];
-        if (ad.cursos) {
-          const todos = (await ad.cursos(c0, a)).map(c => ({ ...c, sigla: siglaDeCurso(c.nombre, asig) }));
-          cursos = todos.filter(c => c.sigla);
-          // Cursos del campus sin carpeta de asignatura: la pantalla ofrece crearlas (antes salía una lista vacía sin explicación)
-          sinCasar = todos.filter(c => !c.sigla).map(c => ({ courseId: c.courseId, nombre: c.nombre, carpeta: nombreCarpeta(c.nombre) }));
-          if (sinCasar.length && !L.esBrain(vault)) avisosTxt.push(cursos.length ? `${sinCasar.length} curso(s) de ${ad.etiqueta} no coinciden con ninguna carpeta de asignatura` : `Ningún curso de ${ad.etiqueta} coincide con las carpetas de tu carpeta de apuntes`);
-        }
-        if (ad.ficheros) {
-          const desde = new Date(Date.now() - VENTANA_DIAS * 864e5).toISOString(), propias = {};
-          for (const f of await ad.ficheros(c0, a, cursos, desde)) {
-            if (hechos.has(f.id)) continue;
-            const cache = propias[f.sigla] ||= { brain: M.textoBrain(vault, f.sigla), entrada: (() => { try { return fs.readdirSync(L.dirEntrada(vault, f.sigla)).map(M.norm); } catch { return []; } })() };
-            const n = M.norm(f.nombre); ficheros.push({ ...f, video: f.video || M.esVideo(f.nombre), enEntrada: cache.entrada.includes(n), ingestado: cache.brain.includes(n) || (!!f.url && f.tipo === 'enlace' && cache.brain.includes(M.norm(f.url))) });
-          }
-          ficheros.sort((x, y) => (x.creado < y.creado ? 1 : -1));
-        }
-        if (ad.notas) for (const c of cursos) { try { cambios.push(...M.cambios(vault, hoy, await ad.notas(c0, a, c), c.sigla)); } catch (e) { if (e instanceof NeedLogin) throw e; avisosTxt.push(`${c.sigla.toUpperCase()}: ${e.message}`); } }
-        if (ad.plazos) {   // plazos que el campus anuncia y el Brain aún no tiene: se proponen como entregas «Por hacer»
-          const items = dashboard.build(vault, hoy).items;
-          for (const p of await ad.plazos(c0, a, cursos, asig)) {
-            if (!p.sigla || !p.fecha || p.fecha < hoy) continue; const S = p.sigla.toUpperCase();
-            const fila = { nombre: p.titulo, fecha: p.fecha.split('-').reverse().join('/') };
-            if (M.casar(fila, items.filter(i => i.sigla === S)) || cambios.some(c => c.sigla === p.sigla && M.jaccard(c.titulo, p.titulo) >= 0.6)) continue;
-            cambios.push({ tipo: 'crear', sigla: p.sigla, titulo: p.titulo, col: 'todo', nota: '', card: { sigla: S, titulo: p.titulo, fecha: p.fecha, fuente: 'campus' }, bb: p.titulo, plazo: true });
-          }
-        }
-        cambios.forEach((x, i) => { x.id = 'c' + i; });
-        if (g !== genI || c0 !== ctx) return { ok: false, msg: 'Se cambió de perfil durante la revisión' };
-        ultimo = { ficheros, cambios, sinCasar }; return { ok: true, ficheros, cambios, avisos: avisosTxt, sinCasar: L.esBrain(vault) ? [] : sinCasar };
-      } catch (e) { return e instanceof NeedLogin ? { ok: false, login: true } : { ok: false, msg: String(e.message || e) }; }
+      if (ocupado) return { ok: false, msg: 'La ingesta automática está trabajando: vuelve a intentarlo en un momento' };
+      ultimo = null; ocupado = 'manual';
+      try { const r = await leer(vault, hoy); if (r.ok) ultimo = { ficheros: r.ficheros, cambios: r.cambios, sinCasar: r.sinCasar }; return r.ok ? { ...r, sinCasar: L.esBrain(vault) ? [] : r.sinCasar } : r; }
+      finally { ocupado = null; }
     },
     // Crea en una carpeta de apuntes (no en un Brain) una subcarpeta por cada curso elegido de la última revisión. Nunca borra ni sobrescribe.
     crearCarpetas(vault, ids) {
@@ -162,24 +188,23 @@ function crear(ad) {
     setProgreso(cb) { onProg = cb; },
     async aplicar(vault, hoy, idsF, idsC, descartar) {
       if (!ultimo) return { ok: false, msg: 'Primero hay que escanear' };
-      const res = { descargados: [], errores: [], cambios: [], descartados: 0, enlaces: 0 }, a = api(ctx);
-      abortar = new AbortController();
-      const sel = ultimo.ficheros.filter(f => idsF.includes(f.id)), bajar = sel.filter(f => f.tipo !== 'enlace'); let k = 0;
-      for (const f of bajar) {
-        k++;
-        try {
-          const d = await ad.descargar(ctx, a, f, abortar.signal);   // { resp, nombre }: se guarda por trozos, con progreso y cancelación
-          res.descargados.push(await M.guardarStream(vault, f.sigla, d.nombre || f.nombre, d.resp, { signal: abortar.signal, onProgress: (h, t) => onProg && onProg({ nombre: f.nombre, hecho: h, total: t, idx: k, n: bajar.length }) })); hechos.add(f.id);
-        } catch (e) { if (e instanceof NeedLogin) return { ok: false, login: true }; res.errores.push(`${f.nombre}: ${abortar.signal.aborted ? 'cancelada' : e.message}`); if (abortar.signal.aborted) break; }
-      }
-      const porAsig = {}; for (const f of sel.filter(f => f.tipo === 'enlace')) (porAsig[f.sigla] ||= []).push(f);
-      for (const [sg, lst] of Object.entries(porAsig)) { try { res.enlaces += M.guardarEnlaces(vault, sg, lst).n; lst.forEach(f => hechos.add(f.id)); } catch (e) { res.errores.push(`enlaces de ${sg}: ${e.message}`); } }
-      abortar = null;
-      for (const c of ultimo.cambios.filter(c => idsC.includes(c.id))) {
-        try { dashboard.move(vault, c.card, c.col, c.nota, hoy, c.tipo === 'crear' ? { creada: true } : undefined); res.cambios.push(`${c.sigla.toUpperCase()} · ${c.titulo}`); } catch (e) { res.errores.push(`${c.titulo}: ${e.message}`); }
-      }
-      for (const f of ultimo.ficheros.filter(f => descartar.includes(f.id))) { hechos.add(f.id); res.descartados++; }
-      saveH(); res.ok = true; return res;
+      if (ocupado) return { ok: false, msg: 'La ingesta automática está trabajando: vuelve a intentarlo en un momento' };
+      ocupado = 'manual'; try { return await aplicarSel(vault, hoy, ultimo, idsF, idsC, descartar); } finally { ocupado = null; }
+    },
+    // Ingesta automática (opción de Ajustes): lee el campus y aplica lo mismo que viene marcado por defecto en el panel —ficheros que aún
+    // no tienes (sin vídeos grandes o de tamaño desconocido), enlaces de vídeo nuevos y cambios de entregas y notas— salvo las entregas con
+    // el plazo ya vencido, que siguen esperando a que las marques. No borra ni sobrescribe nada. Si hay una ingesta manual en curso, no hace nada.
+    async auto(vault, hoy) {
+      if (ocupado) return { ok: false, ocupado: true };
+      ocupado = 'auto';
+      try {
+        const r = await leer(vault, hoy); if (!r.ok) return r;
+        const f = r.ficheros.filter(x => (x.tipo === 'enlace' ? !x.ingestado : !x.enEntrada && !x.ingestado && !(x.video && (!x.size || x.size > 100 * 1048576))));
+        const c = r.cambios.filter(x => !x.vencida);
+        if (!f.length && !c.length) return { ok: true, descargados: [], cambios: [], enlaces: 0, errores: [], sinCasar: r.sinCasar.length };
+        const res = await aplicarSel(vault, hoy, r, f.map(x => x.id), c.map(x => x.id), []);
+        return { ...res, sinCasar: r.sinCasar.length };
+      } finally { ocupado = null; }
     },
   };
   return { avisos, ingesta };
