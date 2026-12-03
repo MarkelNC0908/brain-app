@@ -12,6 +12,7 @@ const { arranca, sleep } = require('./harness.js');
   t('accesos con icono SVG', its.length >= 12 && ['Inicio', 'Estudiar', 'Dashboard', 'Horario', 'Notas', 'Preguntar', 'Avisos', 'Ajustes', 'Simulacros', 'Más pantallas'].every(x => txt.includes(x)) && its.every(b => b.querySelector('svg.ico')));
   t('los menos usados van en «Más», plegados', $('.snav-masbox').hidden && ['Plan de examen', 'Dudas', 'Preguntar', 'Terminal'].every(x => $('.snav-masbox').querySelector(`[aria-label="${x}"]`)));
   $('.snav-mas').click(); await sleep(50); t('«Más» se despliega', !$('.snav-masbox').hidden && $('.snav-mas').getAttribute('aria-expanded') === 'true');
+  t('«Más» plegado no se ve: el CSS respeta «hidden»', /\.snav-masbox\[hidden\]\{display:none\}/.test(require('fs').readFileSync(require('path').resolve(__dirname, '../src/style.css'), 'utf8')));   // display:flex lo anulaba (2026-12-03)
   t('desplegado por defecto', !body.classList.contains('lat-plegado'));
   t('la barra de arriba no repite los botones', body.classList.contains('lat-on') && /body\.lat-on #bar/.test(require('fs').readFileSync(require('path').resolve(__dirname, '../src/style.css'), 'utf8')));
   await sleep(100); tg.click(); await sleep(100);

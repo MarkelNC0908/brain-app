@@ -351,7 +351,7 @@ body.lat-on #bar :is(#hbtn,#setbtn,.tb,.tb2){display:none}
 .ico{flex:none;display:block}
 .snav-it .ico{opacity:.85}.snav-it.on .ico{opacity:1}
 .snav-mas .ico:last-child{margin-left:auto;opacity:.6}
-.snav-masbox{display:flex;flex-direction:column;gap:1px;padding-left:10px}
+.snav-masbox{display:flex;flex-direction:column;gap:1px;padding-left:10px}.snav-masbox[hidden]{display:none}   /* sin esto, display:flex anula «hidden» y «Más» nunca se pliega */
 body.lat-plegado .snav-mas .ico:last-child{display:none}
 body.lat-plegado .snav-masbox{padding-left:0}
 .sasig-it.con-ico{display:grid;place-items:center;color:var(--c-t)}
