@@ -1,6 +1,9 @@
 // Proceso principal: lee el Brain del disco (solo lectura) y lo expone al renderer por IPC.
 const { app, BrowserWindow, ipcMain, dialog, shell, Menu, Notification, nativeTheme, session } = require('electron');
 const fs = require('fs');
+// macOS: sin llavero (ver llavero.js); el interruptor tiene que ir antes de que la app esté lista
+const { usaLlavero } = require('./llavero');
+if (!usaLlavero()) app.commandLine.appendSwitch('use-mock-keychain');
 const dashboard = require('./dashboard');
 const L = require('./layout');
 const campusMod = require('./campus');
@@ -257,11 +260,11 @@ ipcMain.handle('diag:informe', async (e) => {
 });
 ipcMain.handle('diag:carpeta', (e) => { if (fromWin(e)) shell.showItemInFolder(fs.existsSync(logFile()) ? logFile() : app.getPath('userData')); });
 const os_release = () => { try { return require('os').release(); } catch { return ''; } };
-// Actualizaciones: buscar/descargar la versión nueva desde los Releases de GitHub con un token de solo lectura (cifrado con el llavero; nunca llega a la ventana)
+// Actualizaciones: buscar/descargar la versión nueva desde los Releases de GitHub con un token de solo lectura (cifrado con el llavero salvo en macOS, ver llavero.js; nunca llega a la ventana)
 const actualizarMod = require('./actualizar');
 const actFile = () => (profile ? profiles.datos(profile).act : null);
 let actToken = '';   // si no hay llavero: solo en memoria
-const actLee = async () => { let j = {}; try { j = JSON.parse(fs.readFileSync(actFile(), 'utf8')); } catch {} let token = actToken; if (!token && j.token) { try { const { safeStorage } = require('electron'); if (await safeStorage.isAsyncEncryptionAvailable()) token = (await safeStorage.decryptStringAsync(Buffer.from(j.token, 'base64'))).result; } catch {} } return { repo: j.repo || actualizarMod.REPO_DEFECTO, token, propio: !!j.repo }; };
+const actLee = async () => { let j = {}; try { j = JSON.parse(fs.readFileSync(actFile(), 'utf8')); } catch {} let token = actToken; if (!token && j.token) { try { const { safeStorage } = require('electron'); if (usaLlavero() && await safeStorage.isAsyncEncryptionAvailable()) token = (await safeStorage.decryptStringAsync(Buffer.from(j.token, 'base64'))).result; } catch {} } return { repo: j.repo || actualizarMod.REPO_DEFECTO, token, propio: !!j.repo }; };
 // Ajustes del perfil que necesita el proceso principal (p. ej. avisar de notas nuevas). Solo claves conocidas.
 const AJUSTES_OK = { avisoNotas: 'boolean', atajoRapido: 'boolean', ingestaAuto: 'boolean' };
 const TEMAS = { auto: 'system', claro: 'light', oscuro: 'dark' };
@@ -373,7 +376,7 @@ ipcMain.handle('act:guardar', async (e, d) => {
   const repo = String(d.repo || '').trim() || actualizarMod.REPO_DEFECTO, prev = await actLee(), token = String(d.token || '').trim() || prev.token;   // el token es opcional (solo para repositorios privados)
   if (!actualizarMod.REPO_RE.test(repo)) return { ok: false, msg: 'Escribe el repositorio como usuario/repositorio.' };
   const r = await actualizarMod.buscar({ repo, token, version: app.getVersion(), plataforma: process.platform, arch: process.arch }); if (!r.ok) return r;   // se comprueba con GitHub antes de guardar
-  let cifrado = ''; if (token) { try { const { safeStorage } = require('electron'); if (await safeStorage.isAsyncEncryptionAvailable()) cifrado = (await safeStorage.encryptStringAsync(token)).toString('base64'); } catch {} }
+  let cifrado = ''; if (token) { try { const { safeStorage } = require('electron'); if (usaLlavero() && await safeStorage.isAsyncEncryptionAvailable()) cifrado = (await safeStorage.encryptStringAsync(token)).toString('base64'); } catch {} }
   try { fs.writeFileSync(actFile(), JSON.stringify({ repo, ...(cifrado ? { token: cifrado } : {}) }), { mode: 0o600 }); } catch {} actToken = cifrado ? '' : token;
   return { ok: true, persistente: !!cifrado, ...r };
 });

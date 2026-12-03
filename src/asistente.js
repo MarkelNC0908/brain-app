@@ -41,7 +41,8 @@ async function estadoOllama() {
 // ---- clave de Gemini (por perfil): cifrada con safeStorage; si el sistema no lo permite, solo vive en memoria hasta cerrar la app ----
 let CFG = {}, claveMem = '';
 function init(ctx) { CFG = ctx || {}; claveMem = ''; }
-const cifrado = async () => { try { return !!(safeStorage && await safeStorage.isAsyncEncryptionAvailable()); } catch { return false; } };   // las versiones síncronas de safeStorage están en desuso
+const { usaLlavero } = require('./llavero');
+const cifrado = async () => { try { return !!(safeStorage && usaLlavero() && await safeStorage.isAsyncEncryptionAvailable()); } catch { return false; } };   // las versiones síncronas de safeStorage están en desuso
 async function leerClave() {
   if (claveMem) return claveMem;
   try { const j = JSON.parse(fs.readFileSync(CFG.keyFile, 'utf8')); if (j.gemini && await cifrado()) return (await safeStorage.decryptStringAsync(Buffer.from(j.gemini, 'base64'))).result; } catch {}

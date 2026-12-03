@@ -1090,7 +1090,7 @@ function pintaCfg() {
   if (!iaEst || !iaEst.gemini) { w.append(el('p', 'dsub', 'Comprobando…')); return; }
   const g = el('div', 'rs-g'); g.append(el('b', null, 'Gemini (Google), gratis con tu propia clave'));
   if (iaGemini()) {
-    g.append(el('p', 'dsub', iaEst.gemini.cifrada ? 'Clave guardada y cifrada en este equipo (llavero del sistema).' : 'Clave en memoria: este sistema no tiene llavero, así que habrá que volver a ponerla al cerrar la app.'));
+    g.append(el('p', 'dsub', iaEst.gemini.cifrada ? 'Clave guardada y cifrada en este equipo (llavero del sistema).' : 'Clave en memoria: en este equipo Brain no usa el llavero (en macOS, para que no pida permiso al abrir), así que habrá que volver a ponerla al cerrar la app.'));
     const q = el('button', null, 'Quitar la clave'); q.onclick = async () => { await window.brain.iaQuitarClave(); iaCfgMsg = ''; rsIA = null; iaEst = await window.brain.iaEstado(); pintaCfg(); }; g.append(q);
   } else {
     g.append(el('p', 'dsub', 'Crea una clave gratis en Google AI Studio y pégala aquí. Se comprueba con Google y se guarda solo en este equipo.'));
