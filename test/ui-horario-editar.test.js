@@ -44,7 +44,7 @@ const CAL = '- Bloque 1: 17:30 – 20:00\n- Bloque 2: 20:00 – 22:00\n\n| Sem |
 
   // cambiar un día
   btn('Cambiar días').click(); await sleep(50);
-  const cam = $$('.hcam'); t('botón «Cambiar» en cada día del calendario', cam.length === 5);
+  const cam = $$('.hcam'); t('botón «Cambiar» en cada día (y «➕ Clase» en sábado y domingo sin clase)', cam.length === 7 && cam[5].textContent.includes('Clase') && cam[6].textContent.includes('Clase'));
   cam[0].click(); await sleep(50);
   const f = $('.hday .hform'); t('editor del día', f && f.querySelector('select').value === 'clase' && f.querySelectorAll('.hfb').length === 2);
   const [s1, s2] = [...f.querySelectorAll('.hfb select')], ons = [...f.querySelectorAll('.hfb input[type=checkbox]')], exs = [...f.querySelectorAll('.hfb input:not([type])')];

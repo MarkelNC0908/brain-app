@@ -162,13 +162,14 @@ ipcMain.handle('cal:importar', (e, o, guardar) => {
   } catch (err) { return { ok: false, msg: String(err.message || err) }; }
 });
 // Cambiar un día a mano (texto de la celda: «BRS», «AFI (ON) / INC», «**Festivo**»…)
-ipcMain.handle('cal:dia', (e, fecha, texto) => {
+// cambia la clase de un día; si no está en la tabla semanal (sábado, recuperación…) lo añade a «Días añadidos a mano». quitar: borra un día añadido
+ipcMain.handle('cal:dia', (e, fecha, texto, quitar) => {
   const no = calPuede(e); if (no) return { ok: false, msg: no };
   try {
     const calf = calMod.archivoCalendario(vault); if (!calf) return { ok: false, msg: 'No hay calendario: importa primero el Excel' };
-    const abs = path.join(vault, calMod.DIR, calf), md = calMod.cambiaDia(calMod.leeSi(abs), String(fecha || ''), String(texto || '').slice(0, 200));
-    if (md == null) return { ok: false, msg: 'Ese día no está en el calendario' };
-    calMod.escribe(abs, md); diag.info('calendario', `${fecha} cambiado a mano`); return { ok: true };
+    const abs = path.join(vault, calMod.DIR, calf), md = calMod.cambiaDia(calMod.leeSi(abs), String(fecha || ''), String(texto || '').slice(0, 200), quitar ? { quitar: true } : { anadir: true });
+    if (md == null) return { ok: false, msg: quitar ? 'Ese día no es uno añadido a mano' : 'Elige al menos una asignatura' };
+    calMod.escribe(abs, md); diag.info('calendario', `${fecha} ${quitar ? 'quitado' : 'cambiado'} a mano`); return { ok: true };
   } catch (err) { return { ok: false, msg: String(err.message || err) }; }
 });
 // Actividades propias: accion 'nueva' | 'editar' | 'borrar'; raw = la línea tal como se leyó
@@ -901,6 +902,17 @@ function prueba_humo() {
       const r = { apuntes: await js('notes.length'), arbol: await js("document.querySelectorAll('#tree .it').length"), pantallas: {} };
       for (const [n, f] of [['inicio', 'home()'], ['notas', 'showNotas()'], ['preguntar', 'showPreguntar()'], ['ajustes', 'showAjustes()'], ['plan', 'showPlan()'], ['dudas', 'showDudas()'], ['estudiar', 'showStudy()'], ['horario', 'showHorario()'], ['avisos', 'showAvisos()'], ['dashboard', 'showDash()'], ['mensajes', 'showMensajes()']]) { await js(f); await esp(500); r.pantallas[n] = await js("document.querySelector('#doc').textContent.length"); }
       await js("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }))"); await esp(200); r.paleta = await js("!!document.querySelector('.pal')");
+      // BRAIN_HUMO_CAPTURAS=carpeta: guarda capturas del Horario (Semana y Mes) para revisarlas a ojo
+      if (process.env.BRAIN_HUMO_CAPTURAS) {
+        const dir = process.env.BRAIN_HUMO_CAPTURAS, foto = async (n) => fs.writeFileSync(path.join(dir, n + '.png'), (await win.webContents.capturePage()).toPNG());
+        await js("(() => { const p = document.querySelector('.pal'); if (p) p.remove(); if (typeof palAbierta !== 'undefined') palAbierta = null; })()"); win.setSize(1280, 860); await esp(300);
+        const modo = (m) => js(`showHorario(); setTimeout(() => { const b = [...document.querySelectorAll('.hmodo button')].find(x => x.textContent === '${m}'); b && b.click(); }, 500)`);
+        await modo('Semana'); await esp(1200); await foto('horario-semana');
+        await modo('Mes'); await esp(1200); await foto('horario-mes');
+        await js("(() => { const c = [...document.querySelectorAll('.hmcel')].find(x => x.querySelector('.hma')) || document.querySelector('.hmcel:not(.fuera)'); c && c.click(); })()"); await esp(400);
+        await js("document.querySelector('#doc').scrollTop = 9999"); await esp(200); await foto('horario-mes-dia');
+        await modo('Semana');
+      }
       const vacias = Object.entries(r.pantallas).filter(([, n]) => !n).map(([k]) => k);
       if (!r.apuntes || !r.arbol) return fin(false, 'no cargó los apuntes: ' + JSON.stringify(r));
       if (vacias.length) return fin(false, 'pantallas vacías: ' + vacias.join(', '));

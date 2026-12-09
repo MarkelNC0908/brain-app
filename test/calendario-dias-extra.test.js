@@ -1,0 +1,25 @@
+// Calendario 1.0.32: poner clase en un día que no está en la tabla semanal (sábado, recuperación, fuera del curso) y quitarlo
+const C = require('../src/calendario.js');
+let ok = 0, ko = 0; const t = (n, c) => { c ? ok++ : (ko++, console.log('FALLA', n)); };
+const parse = (md) => { const d = {}; for (const l of md.split(/\r?\n/)) { if (!/^\s*\|/.test(l)) continue; for (const c of l.split('|')) { const m = c.trim().match(/^(\d{4}-\d{2}-\d{2})\s*(.*)$/); if (m) d[m[1]] = m[2].trim(); } } return d; };
+const md = '# Calendario\n\n| Sem | Lunes | Martes | Miércoles | Jueves | Viernes |\n|---|---|---|---|---|---|\n| 1 | 2026-12-14 PPS | 2026-12-15 HE | 2026-12-16 AFI | 2026-12-17 BRS | 2026-12-18 NC |\n\n> leyenda\n';
+t('sin «anadir» un día fuera de la tabla no cambia nada', C.cambiaDia(md, '2026-12-19', 'HE') === null);
+const a = C.cambiaDia(md, '2026-12-19', 'HE', { anadir: true });
+t('añade la tabla de días a mano', /## Días añadidos a mano/.test(a) && C.esDiaExtra(a, '2026-12-19'));
+t('el lector lo ve', parse(a)['2026-12-19'] === 'HE' && parse(a)['2026-12-14'] === 'PPS');
+t('la tabla semanal sigue igual', a.includes('| 1 | 2026-12-14 PPS | 2026-12-15 HE |') && a.includes('> leyenda'));
+const b = C.cambiaDia(C.cambiaDia(a, '2027-01-09', 'BRS / AFI', { anadir: true }), '2026-12-12', 'INC (ON)', { anadir: true });
+const orden = [...b.slice(b.indexOf("brain-dias-extra")).matchAll(/\|\s*(\d{4}-\d{2}-\d{2})[^|]*\|\s*$/gm)].map(m => m[1]);
+t('en orden de fecha', JSON.stringify(orden) === JSON.stringify(['2026-12-12', '2026-12-19', '2027-01-09']));
+t('una sola tabla extra', (b.match(/brain-dias-extra/g) || []).length === 1);
+const c = C.cambiaDia(b, '2026-12-19', 'NC', { anadir: true });
+t('cambiar un día añadido lo sustituye', parse(c)['2026-12-19'] === 'NC' && (c.match(/2026-12-19/g) || []).length === 1);
+t('un día de la tabla semanal se cambia en su sitio', C.cambiaDia(b, '2026-12-16', 'PPS', { anadir: true }).includes('| 2026-12-16 PPS |') && !C.esDiaExtra(b, '2026-12-16'));
+const q = C.cambiaDia(c, '2026-12-19', '', { quitar: true });
+t('quitar un día añadido borra su fila', q && !parse(q)['2026-12-19'] && parse(q)['2026-12-12'] === 'INC (ON)');
+t('no se puede quitar uno de la tabla semanal', C.cambiaDia(c, '2026-12-14', '', { quitar: true }) === null);
+t('sin asignatura no añade', C.cambiaDia(md, '2026-12-19', '', { anadir: true }) === null);
+const crlf = C.cambiaDia(md.replace(/\n/g, '\r\n'), '2026-12-19', 'HE', { anadir: true });
+t('respeta CRLF', /\r\n/.test(crlf) && !/[^\r]\n/.test(crlf));
+t('diferencias ve el día añadido', C.diferencias(md, a).some(x => x.fecha === '2026-12-19'));
+console.log(`ok ${ok} ko ${ko}`); process.exit(ko ? 1 : 0);

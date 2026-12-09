@@ -294,7 +294,7 @@ const fdate = (d) => d ? new Date(d + 'T00:00').toLocaleDateString('es-ES', { da
 // abierta aunque no cambiara nada visible: Avisos «se recargaba todo el rato» y la lista de «Ingestar novedades» volvía arriba. Ahora solo se repinta si cambian los datos.
 let firmaDash = null, firmaBB = null;
 const firmaDe2 = (o, fuera) => { try { return JSON.stringify(o, (k, v) => (fuera.includes(k) ? undefined : v)); } catch { return String(Math.random()); } };
-async function loadDash() { try { dash = await window.brain.dashData(); } catch (e) { dash = { error: String(e) }; } updateBell(); const f = firmaDe2(dash, ['generado']); if (f === firmaDash) { if (typeof hoyToca === 'function' && view === 'notes') hoyToca(true); return; } firmaDash = f; if (view === 'dash') drawDash(); else if (view === 'avisos') drawAvisos(); else if (view === 'horario') drawHorario(); else if (view === 'notas') drawNotas(); else if (view === 'plan' && typeof drawPlan === 'function') drawPlan(); }
+async function loadDash() { try { dash = await window.brain.dashData(); } catch (e) { dash = { error: String(e) }; } updateBell(); const f = firmaDe2(dash, ['generado']); if (f === firmaDash) { if (typeof hoyToca === 'function' && view === 'notes') hoyToca(true); return; } firmaDash = f; if (view === 'dash') drawDash(); else if (view === 'avisos') drawAvisos(); else if (view === 'horario') { if (!horForm && !horImp) drawHorario(); } else if (view === 'notas') drawNotas(); else if (view === 'plan' && typeof drawPlan === 'function') drawPlan(); }
 async function loadBB() { try { bb = await window.brain.bbState(); } catch { bb = null; } updateBell(); const f = firmaDe2(bb, []); if (f === firmaBB) return; firmaBB = f; if (view === 'dash') drawDash(); else if (view === 'avisos') drawAvisos(); else if (view === 'ajustes') pintaSesion(); if (typeof hoyToca === 'function') hoyToca(true); }
 const diasHasta = (f) => Math.round((new Date(f + 'T00:00') - new Date(dash.hoy + 'T00:00')) / 864e5);
 const cercanas = () => dash && dash.items ? dash.items.filter(i => (i.col === 'todo' || i.col === 'doing') && i.fecha && diasHasta(i.fecha) >= 0 && diasHasta(i.fecha) <= 7) : [];
@@ -481,13 +481,16 @@ function parseHorario(cal, curso) {
   return { franjas, dias };
 }
 // </parse-horario>
+// fechas de la tabla «Días añadidos a mano» (tras <!-- brain-dias-extra -->): se pueden quitar del todo
+const diasExtra = (cal) => { const l = String(cal || '').split(/\r?\n/), i = l.findIndex(x => x.trim() === '<!-- brain-dias-extra -->'), out = new Set(); if (i >= 0) for (const x of l.slice(i + 1)) for (const m of x.matchAll(/\|\s*(\d{4}-\d{2}-\d{2})/g)) out.add(m[1]); return out; };
+let horModo = (() => { try { return localStorage.getItem('brain.horModo') === 'mes' ? 'mes' : 'semana'; } catch { return 'semana'; } })(), horMes = null, horSel = null;   // vista Semana o Mes; mes que se ve (AAAA-MM-01); día elegido en el mes
 let hor = null, horSem = null;   // hor = { ok, dias, franjas, fuente, editable, acts } | { ok: false, msg }; horSem = lunes de la semana que se ve
 let horEdit = false, horForm = null, horImp = null, horMsg = '';   // modo «Cambiar días»; formulario abierto ({ tipo: 'dia', iso } | { tipo: 'act', fecha, act? }); importación en curso
 const horPuede = () => !!(hor && hor.editable && window.brain.calElegir);   // solo escritorio y con un Brain (el móvil lo ve, no lo cambia)
 async function cargaHorario() {
   let r; try { r = await window.brain.horarioData(); } catch (e) { r = { ok: false, msg: String(e) }; }
   const extra = { editable: !!(r && r.editable), acts: (r && Array.isArray(r.acts)) ? r.acts : [] };
-  if (r && r.ok && r.cal) { try { hor = { ok: true, ...parseHorario(r.cal, (r.curso || '') + '\n' + r.cal), fuente: r.fuente, ...extra }; } catch (e) { hor = { ok: false, msg: 'No se pudo leer el calendario: ' + e.message, ...extra }; } }
+  if (r && r.ok && r.cal) { try { hor = { ok: true, ...parseHorario(r.cal, (r.curso || '') + '\n' + r.cal), fuente: r.fuente, extras: diasExtra(r.cal), ...extra }; } catch (e) { hor = { ok: false, msg: 'No se pudo leer el calendario: ' + e.message, ...extra }; } }
   else hor = { ok: false, msg: (r && r.msg) || 'Sin calendario', ...extra };
   if (view === 'horario') drawHorario();
   if (typeof hoyToca === 'function') hoyToca(true);
@@ -514,10 +517,11 @@ async function horImportar() {
   horForm = null; await horVista();
 }
 const horOpciones = () => ({ hoja: horImp.hoja, mapa: horImp.mapas[horImp.hoja], gris: horImp.gris, vacio: horImp.vacio });
+let horVistaN = 0;
 async function horVista() {
-  if (!horImp) return; horImp.vista = { cargando: true }; drawHorario();
+  if (!horImp) return; const n = ++horVistaN; horImp.vista = { cargando: true }; drawHorario();
   let r; try { r = await window.brain.calImportar(horOpciones(), false); } catch (e) { r = { ok: false, msg: String(e.message || e) }; }
-  if (horImp) { horImp.vista = r; drawHorario(); }
+  if (horImp && n === horVistaN) { horImp.vista = r; drawHorario(); }
 }
 function drawImportar() {
   const box = el('div', 'av himp'), h = horImp.hojas.find(x => x.nombre === horImp.hoja) || horImp.hojas[0];
@@ -564,17 +568,20 @@ function drawImportar() {
 function drawEditDia(iso, info, nB) {
   const f = el('div', 'hform'), modo = el('select');
   [['clase', 'Hay clase'], ['festivo', 'Festivo'], ['sin', 'Sin clase']].forEach(([v, t]) => modo.append(new Option(t, v)));
-  modo.value = !info || !info.festivo ? 'clase' : /festivo/i.test(info.festivo) ? 'festivo' : 'sin';
+  modo.value = !info || !info.festivo || horForm.nueva ? 'clase' : /festivo/i.test(info.festivo) ? 'festivo' : 'sin';
   const cuerpo = el('div'), filas = [], etq = el('input'); etq.maxLength = 40;
   const pinta = () => {
     cuerpo.replaceChildren(); filas.length = 0;
     if (modo.value === 'clase') {
       for (let b = 0; b < nB; b++) {
         const bl = info && info.bloques ? (info.bloques.length === 1 ? info.bloques[0] : info.bloques[b]) : null, r = el('div', 'hfb');
-        const s = horSelSigla(bl ? bl.sigla : '', 'Sin clase'), on = el('input'); on.type = 'checkbox'; on.checked = !!(bl && bl.on);
+        const s = horSelSigla(bl ? bl.sigla : (horForm.sigla || ''), 'Sin clase'), on = el('input'); on.type = 'checkbox'; on.checked = !!(bl && bl.on);
         const lon = el('label', 'hon'); lon.append(on, document.createTextNode(' online'));
         const ex = el('input'); ex.placeholder = 'nota (profesora…)'; ex.value = bl ? bl.extra : ''; ex.maxLength = 40;
         r.append(el('small', null, hor.franjas[b] || `Bloque ${b + 1}`), s, lon, ex); cuerpo.append(r); filas.push({ s, on, ex });
+        // día nuevo: la asignatura del primer bloque se copia a los demás mientras no se toquen (una asignatura por tarde es lo normal)
+        if (b === 0 && (!info || info.festivo)) s.addEventListener('change', () => { for (const x of filas.slice(1)) if (!x.tocado) x.s.value = s.value; });
+        if (b > 0) s.addEventListener('change', () => { filas[b].tocado = true; });
       }
     } else { etq.value = info && info.festivo && modo.value === (/festivo/i.test(info.festivo) ? 'festivo' : 'sin') ? info.festivo : modo.value === 'festivo' ? 'Festivo' : 'Sin clase'; cuerpo.append(etq); }
   };
@@ -589,10 +596,16 @@ function drawEditDia(iso, info, nB) {
       txt = t.every(x => x === t[0]) ? t[0] : t.map(x => x || '—').join(' / ');
     } else { const e2 = limpio(etq.value) || (modo.value === 'festivo' ? 'Festivo' : 'Sin clase'); txt = modo.value === 'festivo' ? `**${e2}**` : `*${e2}*`; }
     ok.disabled = true; let r; try { r = await window.brain.calDia(iso, txt); } catch (e) { r = { ok: false, msg: String(e.message || e) }; }
-    if (r && r.ok) { horForm = null; await cargaHorario(); } else { ok.disabled = false; err.textContent = (r && r.msg) || 'No se pudo guardar'; }
+    if (r && r.ok) { horForm = null; horSel = iso; horSem = lunesDe(iso); horMes = iso.slice(0, 8) + '01'; horMsg = !info ? `✓ Clase añadida el ${iso}. Para que llegue al móvil y a otros equipos, usa «Publicar apuntes».` : ''; await cargaHorario(); } else { ok.disabled = false; err.textContent = (r && r.msg) || 'No se pudo guardar'; }
   };
   no.onclick = () => { horForm = null; drawHorario(); };
-  bar.append(ok, no); f.append(modo, cuerpo, err, bar); return f;
+  bar.append(ok, no);
+  if (hor.extras && hor.extras.has(iso)) {   // día añadido a mano: se puede quitar del todo
+    const qu = el('button', 'hquita', 'Quitar este día'); qu.title = 'Lo borra de «Días añadidos a mano»';
+    qu.onclick = async () => { if (!confirm(`¿Quitar el ${iso} del calendario? Era un día añadido a mano.`)) return; qu.disabled = true; let r; try { r = await window.brain.calDia(iso, '', true); } catch (e) { r = { ok: false, msg: String(e.message || e) }; } if (r && r.ok) { horForm = null; await cargaHorario(); } else { qu.disabled = false; err.textContent = (r && r.msg) || 'No se pudo quitar'; } };
+    bar.append(qu);
+  }
+  f.append(modo, cuerpo, err, bar); return f;
 }
 // Formulario de actividad propia (nueva o editar)
 function drawFormAct() {
@@ -619,16 +632,112 @@ async function horBorrarAct(a) {
   let r; try { r = await window.brain.calActividad('borrar', a.raw, null); } catch (e) { r = { ok: false, msg: String(e.message || e) }; }
   if (!r || !r.ok) horMsg = (r && r.msg) || 'No se pudo borrar'; await cargaHorario();
 }
+// piezas comunes de las vistas Semana y Mes
+const horColor = (sig) => COLOR[String(sig || '').toLowerCase()] || 'var(--acc)';
+function horBloques(card, info, nB, k) {
+  if (!info) { card.append(el('div', 'hnone', k > 4 ? 'Fin de semana' : 'Sin clase en el calendario')); return; }
+  if (info.festivo) { card.append(el('div', 'hnone', info.festivo)); return; }
+  for (let b = 0; b < nB; b++) {
+    const bl = info.bloques.length === 1 ? info.bloques[0] : info.bloques[b], row = el('div', 'hbl'); row.append(el('small', null, hor.franjas[b] || `Bloque ${b + 1}`));
+    if (!bl) row.append(el('div', 'hnone', 'Sin clase'));
+    else { const c = el('div', 'hcls'); c.style.setProperty('--c', horColor(bl.sigla)); c.title = NOMBRES[bl.sigla.toLowerCase()] || bl.sigla; c.append(el('b', null, bl.sigla)); if (bl.extra) c.append(document.createTextNode(' ' + bl.extra)); if (bl.on) c.append(el('span', 't', 'online')); row.append(c); }
+    card.append(row);
+  }
+}
+function horActs(card, iso, puede) {
+  for (const a of (hor.acts || []).filter(x => x.fecha === iso)) {
+    const r = el('div', 'hact'); if (a.sigla) r.style.setProperty('--c', horColor(a.sigla));
+    r.append(el('span', null, `🗓 ${a.hora ? a.hora + ' · ' : ''}${a.sigla ? a.sigla + ' · ' : ''}${a.titulo}`));
+    if (puede) { const ed = el('button', 'hmini', '✎'); ed.title = 'Cambiar'; ed.setAttribute('aria-label', 'Cambiar ' + a.titulo); ed.onclick = (e) => { e.stopPropagation(); horForm = { tipo: 'act', act: a }; drawHorario(); doc.scrollTop = 0; }; const bo = el('button', 'hmini', '✕'); bo.title = 'Borrar'; bo.setAttribute('aria-label', 'Borrar ' + a.titulo); bo.onclick = (e) => { e.stopPropagation(); horBorrarAct(a); }; r.append(ed, bo); }
+    card.append(r);
+  }
+}
+const horPend = () => dash && dash.items ? dash.items.filter(i => (i.col === 'todo' || i.col === 'doing') && i.fecha) : [];
+const horNB = () => Math.max(hor.franjas.length, ...Object.values(hor.dias).map(d => (d.bloques || []).length), 1);
+const horFmt = (iso, o) => new Date(iso + 'T00:00').toLocaleDateString('es-ES', o);
+// botones para cambiar un día (sirve también para un día sin clase: sábado, recuperación, fuera del curso)
+function horBotonesDia(iso, info, puede) {
+  const bar = el('div', 'hacc hdacc'); if (!puede) return bar;
+  const conClase = info && !info.festivo;
+  const bc = el('button', 'hbtn', conClase ? '✏️ Cambiar clases' : '➕ Añadir clase'); bc.title = conClase ? 'Cambia la asignatura de cada franja, o marca el día como festivo o sin clase' : 'Pon clase este día (p. ej. si la cambian a otro día)';
+  bc.onclick = () => { horImp = null; horForm = { tipo: 'dia', iso, nueva: !conClase }; drawHorario(); };
+  const ba = el('button', 'hbtn', '➕ Actividad'); ba.onclick = () => { horImp = null; horForm = { tipo: 'act', fecha: iso }; drawHorario(); doc.scrollTop = 0; };
+  bar.append(bc, ba); return bar;
+}
+// Formulario «➕ Clase»: elegir el día y la asignatura (para cuando mueven una clase a otro día)
+function drawClaseOtroDia(nB) {
+  const box = el('div', 'av hform hactf'); box.append(el('h3', null, '➕ Poner clase en un día'));
+  box.append(el('p', 'dsub', 'Para cuando cambian una clase de día, hay recuperación o una sesión en sábado. Si el día ya tiene clase, la cambias; para quitarla, elige «Sin clase» o «Festivo».'));
+  const fe = el('input'); fe.type = 'date'; fe.value = horForm.iso || ''; fe.setAttribute('aria-label', 'Día');
+  fe.onchange = () => { if (fe.value) { horForm = { ...horForm, iso: fe.value }; drawHorario(); } };
+  const fila = el('label', 'hrow'); fila.append(el('span', null, 'Día'), fe); box.append(fila);
+  if (horForm.iso) { const info = hor.dias[horForm.iso]; box.append(el('p', 'dsub', info ? (info.festivo ? `Ahora: ${info.festivo}.` : `Ahora: ${info.bloques.map(b => b ? b.sigla : '—').join(' / ')}.`) : 'Ahora: sin clase en el calendario.')); box.append(drawEditDia(horForm.iso, info, nB)); }
+  else { const no = el('button', null, 'Cancelar'); no.onclick = () => { horForm = null; drawHorario(); }; box.append(no); }
+  return box;
+}
+// Vista Mes: cuadrícula con las clases (color de la asignatura), tus actividades 🗓 y las entregas 📌 de cada día; al pulsar un día se ve abajo con sus botones
+function drawMes(puede, hoy, nB, min, max) {
+  if (!horMes) horMes = (horSel || hoy).slice(0, 8) + '01';
+  const mMin = min.slice(0, 8) + '01', mMax = max.slice(0, 8) + '01';
+  horMes = horMes < mMin ? mMin : horMes > mMax ? mMax : horMes;
+  const otroMes = (n) => { const d = new Date(horMes + 'T00:00'); d.setMonth(d.getMonth() + n); return isoDe(d).slice(0, 8) + '01'; };
+  const nav = el('div', 'hnav'), ant = el('button', null, '‹ Anterior'), sig = el('button', null, 'Siguiente ›'), hb = el('button', null, 'Hoy');
+  ant.disabled = horMes <= mMin; sig.disabled = horMes >= mMax;
+  ant.onclick = () => { horMes = otroMes(-1); drawHorario(); }; sig.onclick = () => { horMes = otroMes(1); drawHorario(); }; hb.onclick = () => { horMes = null; horSel = hoy; drawHorario(); };
+  const tit = horFmt(horMes, { month: 'long', year: 'numeric' }); nav.append(ant, el('b', null, tit.charAt(0).toUpperCase() + tit.slice(1)), sig, hb); doc.append(nav);
+  const pend = horPend(), acts = hor.acts || [], grid = el('div', 'hmes'); grid.setAttribute('role', 'grid'); grid.setAttribute('aria-label', tit);
+  for (const d of ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom']) grid.append(el('div', 'hmdh', d));
+  const ini = lunesDe(horMes), mes = horMes.slice(0, 7);
+  let fin = sumaDias(lunesDe(sumaDias(otroMes(1), -1)), 6);
+  for (let iso = ini; iso <= fin; iso = sumaDias(iso, 1)) {
+    const info = hor.dias[iso], as = acts.filter(a => a.fecha === iso), ps = pend.filter(i => i.fecha === iso), dow = (new Date(iso + 'T00:00').getDay() + 6) % 7;
+    const c = el('button', 'hmcel' + (iso.slice(0, 7) !== mes ? ' fuera' : '') + (iso === hoy ? ' hhoy' : '') + (iso === horSel ? ' hsel' : '') + (info && info.festivo ? ' off' : '') + (dow > 4 ? ' finde' : '') + (hor.extras && hor.extras.has(iso) ? ' extra' : ''));
+    c.type = 'button';
+    const siglas = info && info.bloques ? [...new Set(info.bloques.filter(Boolean).map(b => b.sigla))] : [];
+    c.setAttribute('aria-label', [horFmt(iso, { weekday: 'long', day: 'numeric', month: 'long' }), info && info.festivo ? info.festivo : siglas.length ? 'clase de ' + siglas.join(' y ') : 'sin clase', as.length ? `${as.length} actividad(es)` : '', ps.length ? `${ps.length} entrega(s)` : ''].filter(Boolean).join(', '));
+    c.append(el('span', 'hmn', String(+iso.slice(8))));
+    const ch = el('div', 'hmch');
+    if (info && info.festivo) ch.append(el('small', 'hmfest', info.festivo));
+    for (const sg of siglas) { const b = info.bloques.find(x => x && x.sigla === sg), p = el('span', 'hmc' + (b && b.on ? ' on' : ''), sg); p.style.setProperty('--c', horColor(sg)); ch.append(p); }
+    c.append(ch);
+    if (as.length || ps.length) { const mk = el('div', 'hmmk'); if (as.length) mk.append(el('span', 'hma', `🗓 ${as.length}`)); if (ps.length) mk.append(el('span', 'hmp', `📌 ${ps.length}`)); c.append(mk); }
+    c.onclick = () => { horSel = iso; if (horForm && horForm.tipo === 'dia' && horForm.iso !== iso) horForm = null; drawHorario(); };
+    grid.append(c);
+  }
+  doc.append(grid);
+  // detalle del día elegido
+  const iso = horSel && horSel.slice(0, 7) === mes ? horSel : (hoy.slice(0, 7) === mes ? hoy : null);
+  if (!iso) { doc.append(el('p', 'dsub hdetv', 'Pulsa un día para ver sus clases, actividades y entregas y cambiarlo.')); return; }
+  const info = hor.dias[iso], det = el('div', 'av hdet'), hd = el('div', 'hdh');
+  const t = horFmt(iso, { weekday: 'long', day: 'numeric', month: 'long' }); hd.append(el('b', null, t.charAt(0).toUpperCase() + t.slice(1)));
+  if (iso === hoy) hd.append(el('span', 'htag', 'Hoy')); if (hor.extras && hor.extras.has(iso)) hd.append(el('span', 'htag', 'Añadido a mano'));
+  det.append(hd);
+  if (horForm && horForm.tipo === 'dia' && horForm.iso === iso && !horForm.elegir) det.append(drawEditDia(iso, info, nB));
+  else {
+    horBloques(det, info, nB, (new Date(iso + 'T00:00').getDay() + 6) % 7);
+    horActs(det, iso, puede);
+    for (const i of pend.filter(x => x.fecha === iso)) det.append(el('div', 'hent', `📌 ${i.sigla} · ${i.titulo}`));
+    det.append(horBotonesDia(iso, info, puede));
+  }
+  doc.append(det);
+}
 function drawHorario() {
   const keep = doc.scrollTop; doc.replaceChildren(); $('#crumb').textContent = 'Horario';
   const head = el('div', 'dh'); head.append(el('h1', null, 'Horario')); doc.append(head);
   if (!hor) { doc.append(el('p', 'dsub', 'Leyendo el calendario…')); return; }
-  const puede = horPuede();
+  const puede = horPuede(), hoy = (dash && dash.hoy) || isoDe(new Date());
+  if (hor.ok) {   // Semana | Mes
+    const sw = el('div', 'hmodo'); sw.setAttribute('role', 'group'); sw.setAttribute('aria-label', 'Vista');
+    for (const [m, t] of [['semana', 'Semana'], ['mes', 'Mes']]) { const b = el('button', horModo === m ? 'on' : null, t); b.setAttribute('aria-pressed', String(horModo === m)); b.onclick = () => { horModo = m; try { localStorage.setItem('brain.horModo', m); } catch {} if (m === 'mes' && horSem) horMes = (horSel && lunesDe(horSel) === horSem ? horSel : horSem).slice(0, 8) + '01'; if (m === 'semana' && horSel) horSem = lunesDe(horSel); drawHorario(); }; sw.append(b); }
+    head.append(sw);
+  }
   if (puede) {
     const bi = el('button', 'hbtn', '📥 Importar Excel'); bi.title = 'Sustituye el calendario por el de un Excel del centro (te enseña antes qué días cambian)'; bi.onclick = horImportar;
-    const ba = el('button', 'hbtn', '➕ Actividad'); ba.title = 'Añade una actividad tuya (examen, estudio, tutoría…) a un día'; ba.onclick = () => { horImp = null; const hoyI = isoDe(new Date()); horForm = { tipo: 'act', fecha: !horSem || lunesDe(hoyI) === horSem ? hoyI : horSem }; drawHorario(); };
-    head.append(bi, ba);
-    if (hor.ok) { const be = el('button', 'hbtn' + (horEdit ? ' on' : ''), horEdit ? '✓ Terminar' : '✏️ Cambiar días'); be.title = 'Cambia a mano la asignatura de un día o márcalo como festivo'; be.onclick = () => { horEdit = !horEdit; horForm = null; drawHorario(); }; head.append(be); }
+    head.append(bi);
+    if (hor.ok) { const bc = el('button', 'hbtn', '➕ Clase'); bc.title = 'Pon una asignatura en otro día (si cambian o quitan una clase)'; bc.onclick = () => { horImp = null; horForm = { tipo: 'dia', iso: horSel || '', elegir: true, nueva: true }; drawHorario(); doc.scrollTop = 0; }; head.append(bc); }
+    const ba = el('button', 'hbtn', '➕ Actividad'); ba.title = 'Añade una actividad tuya (examen, estudio, tutoría…) a un día'; ba.onclick = () => { horImp = null; const hoyI = isoDe(new Date()); horForm = { tipo: 'act', fecha: horModo === 'mes' && horSel ? horSel : !horSem || lunesDe(hoyI) === horSem ? hoyI : horSem }; drawHorario(); };
+    head.append(ba);
+    if (hor.ok && horModo === 'semana') { const be = el('button', 'hbtn' + (horEdit ? ' on' : ''), horEdit ? '✓ Terminar' : '✏️ Cambiar días'); be.title = 'Cambia a mano la asignatura de un día o márcalo como festivo'; be.onclick = () => { horEdit = !horEdit; horForm = null; drawHorario(); }; head.append(be); }
   }
   if (horMsg) { const m = el('p', 'hmsg', horMsg); m.onclick = () => { horMsg = ''; drawHorario(); }; m.title = 'Pulsa para ocultar'; doc.append(m); }
   if (horImp) { doc.append(drawImportar()); return; }
@@ -639,43 +748,39 @@ function drawHorario() {
     if (hor.acts && hor.acts.length) { const ul = el('ul'); for (const a of hor.acts) ul.append(el('li', null, `${a.fecha}${a.hora ? ' ' + a.hora : ''} · ${a.sigla ? a.sigla + ' · ' : ''}${a.titulo}`)); doc.append(el('h3', null, 'Mis actividades'), ul); }
     return;
   }
-  const fechas = Object.keys(hor.dias).sort(), hoy = (dash && dash.hoy) || isoDe(new Date());
+  const fechas = Object.keys(hor.dias).sort();
   if (!fechas.length) { doc.append(el('p', 'dsub', 'El calendario no tiene ninguna fecha con el formato AAAA-MM-DD.')); return; }
-  const acts = hor.acts || [], todas = [...fechas, ...acts.map(a => a.fecha)].sort();
+  const nB = horNB(), acts = hor.acts || [], pend = horPend(), todas = [...fechas, ...acts.map(a => a.fecha)].sort();
   const min = lunesDe(todas[0]), max = lunesDe(todas[todas.length - 1]);
+  if (horForm && horForm.tipo === 'dia' && horForm.elegir) doc.append(drawClaseOtroDia(nB));
+  if (horModo === 'mes') {
+    drawMes(puede, hoy, nB, min, sumaDias(max, 6));
+    doc.append(el('p', 'dsub', `Fuente: ${hor.fuente}${puede ? '' : ' (solo lectura)'}. Colores = clases; 🗓 = tus actividades; 📌 = entregas pendientes. Pulsa un día para verlo y cambiarlo.`)); doc.scrollTop = keep; return;
+  }
   if (!horSem) horSem = lunesDe(hoy < fechas[0] ? fechas[0] : hoy > fechas[fechas.length - 1] ? fechas[fechas.length - 1] : hoy);
   horSem = horSem < min ? min : horSem > max ? max : horSem;
-  const fmt = (iso, o) => new Date(iso + 'T00:00').toLocaleDateString('es-ES', o), nav = el('div', 'hnav');
+  const nav = el('div', 'hnav');
   const ant = el('button', null, '‹ Anterior'), sig = el('button', null, 'Siguiente ›'), hb = el('button', null, 'Hoy');
   ant.disabled = horSem <= min; sig.disabled = horSem >= max;
-  ant.onclick = () => { horSem = sumaDias(horSem, -7); horForm = horForm && horForm.tipo === 'act' ? horForm : null; drawHorario(); }; sig.onclick = () => { horSem = sumaDias(horSem, 7); horForm = horForm && horForm.tipo === 'act' ? horForm : null; drawHorario(); }; hb.onclick = () => { horSem = null; drawHorario(); };
-  const finde = acts.some(a => a.fecha === sumaDias(horSem, 5) || a.fecha === sumaDias(horSem, 6)), nDias = finde ? 7 : 5, fin = sumaDias(horSem, nDias - 1);
-  nav.append(ant, el('b', null, `Semana del ${fmt(horSem, { day: 'numeric' })} al ${fmt(fin, { day: 'numeric', month: 'long', year: 'numeric' })}`), sig, hb); doc.append(nav);
-  const nB = Math.max(hor.franjas.length, ...Object.values(hor.dias).map(d => (d.bloques || []).length), 1), grid = el('div', 'hgrid' + (finde ? ' h7' : ''));
-  const pend = dash && dash.items ? dash.items.filter(i => (i.col === 'todo' || i.col === 'doing') && i.fecha) : [];
+  const cierra = () => { horForm = horForm && (horForm.tipo === 'act' || horForm.elegir) ? horForm : null; };
+  ant.onclick = () => { horSem = sumaDias(horSem, -7); cierra(); drawHorario(); }; sig.onclick = () => { horSem = sumaDias(horSem, 7); cierra(); drawHorario(); }; hb.onclick = () => { horSem = null; drawHorario(); };
+  // sábado y domingo salen si ese fin de semana hay clase, una actividad o una entrega
+  const fd = [sumaDias(horSem, 5), sumaDias(horSem, 6)];
+  const finde = fd.some(f => acts.some(a => a.fecha === f) || pend.some(i => i.fecha === f) || (hor.dias[f] && !hor.dias[f].festivo)), nDias = finde ? 7 : 5, fin = sumaDias(horSem, nDias - 1);
+  nav.append(ant, el('b', null, `Semana del ${horFmt(horSem, { day: 'numeric' })} al ${horFmt(fin, { day: 'numeric', month: 'long', year: 'numeric' })}`), sig, hb); doc.append(nav);
+  const grid = el('div', 'hgrid' + (finde ? ' h7' : ''));
   for (let k = 0; k < nDias; k++) {
-    const iso = sumaDias(horSem, k), info = hor.dias[iso], card = el('div', 'hday' + (iso === hoy ? ' hoy' : '') + (!info || info.festivo ? ' off' : '') + (k > 4 ? ' finde' : ''));
-    const dh = el('div', 'hdh'); dh.append(el('b', null, fmt(iso, { weekday: 'long' })), el('span', null, fmt(iso, { day: 'numeric', month: 'short' })));
-    if (puede) { const mas = el('button', 'hmini', '+'); mas.title = 'Añadir una actividad este día'; mas.onclick = () => { horForm = { tipo: 'act', fecha: iso }; drawHorario(); doc.scrollTop = 0; }; dh.append(mas); }
+    const iso = sumaDias(horSem, k), info = hor.dias[iso], card = el('div', 'hday' + (iso === hoy ? ' hhoy' : '') + (!info || info.festivo ? ' off' : '') + (k > 4 ? ' finde' : ''));
+    const dh = el('div', 'hdh'), nA = acts.filter(a => a.fecha === iso).length; dh.append(el('b', null, horFmt(iso, { weekday: 'long' })), el('span', null, horFmt(iso, { day: 'numeric', month: 'short' })));
+    if (nA) { const bd = el('span', 'hbadge', `🗓 ${nA}`); bd.title = `${nA} actividad(es) tuyas`; dh.append(bd); }
+    if (puede) { const mas = el('button', 'hmini', '+'); mas.title = 'Añadir una actividad este día'; mas.setAttribute('aria-label', 'Añadir una actividad el ' + iso); mas.onclick = () => { horForm = { tipo: 'act', fecha: iso }; drawHorario(); doc.scrollTop = 0; }; dh.append(mas); }
     card.append(dh);
-    if (horForm && horForm.tipo === 'dia' && horForm.iso === iso) card.append(drawEditDia(iso, info, nB));
+    if (horForm && horForm.tipo === 'dia' && horForm.iso === iso && !horForm.elegir) card.append(drawEditDia(iso, info, nB));
     else {
-      if (!info) card.append(el('div', 'hnone', k > 4 ? 'Fin de semana' : 'Fuera del calendario'));
-      else if (info.festivo) card.append(el('div', 'hnone', info.festivo));
-      else for (let b = 0; b < nB; b++) {
-        const bl = info.bloques.length === 1 ? info.bloques[0] : info.bloques[b], row = el('div', 'hbl'); row.append(el('small', null, hor.franjas[b] || `Bloque ${b + 1}`));
-        if (!bl) row.append(el('div', 'hnone', 'Sin clase'));
-        else { const c = el('div', 'hcls'); c.style.setProperty('--c', COLOR[bl.sigla.toLowerCase()] || 'var(--acc)'); c.title = NOMBRES[bl.sigla.toLowerCase()] || bl.sigla; c.append(el('b', null, bl.sigla)); if (bl.extra) c.append(document.createTextNode(' ' + bl.extra)); if (bl.on) c.append(el('span', 't', 'online')); row.append(c); }
-        card.append(row);
-      }
-      if (horEdit && info) { const cb = el('button', 'hmini hcam', '✏️ Cambiar'); cb.onclick = () => { horForm = { tipo: 'dia', iso }; drawHorario(); }; card.append(cb); }
+      horBloques(card, info, nB, k);
+      if (horEdit && puede) { const conClase = info && !info.festivo, cb = el('button', 'hmini hcam', conClase || info ? '✏️ Cambiar' : '➕ Clase'); cb.onclick = () => { horForm = { tipo: 'dia', iso, nueva: !conClase }; drawHorario(); }; card.append(cb); }
     }
-    for (const a of acts.filter(x => x.fecha === iso)) {
-      const r = el('div', 'hact'); if (a.sigla) r.style.setProperty('--c', COLOR[a.sigla.toLowerCase()] || 'var(--acc)');
-      r.append(el('span', null, `🗓 ${a.hora ? a.hora + ' · ' : ''}${a.sigla ? a.sigla + ' · ' : ''}${a.titulo}`));
-      if (puede) { const ed = el('button', 'hmini', '✎'); ed.title = 'Cambiar'; ed.onclick = () => { horForm = { tipo: 'act', act: a }; drawHorario(); doc.scrollTop = 0; }; const bo = el('button', 'hmini', '✕'); bo.title = 'Borrar'; bo.onclick = () => horBorrarAct(a); r.append(ed, bo); }
-      card.append(r);
-    }
+    horActs(card, iso, puede);
     for (const i of pend.filter(x => x.fecha === iso)) card.append(el('div', 'hent', `📌 ${i.sigla} · ${i.titulo}`));
     grid.append(card);
   }

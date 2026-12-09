@@ -104,7 +104,7 @@ contextBridge.exposeInMainWorld('brain', {
   horarioData: () => ipcRenderer.invoke('horario:data'),
   calElegir: () => ipcRenderer.invoke('cal:elegir'),
   calImportar: (o, guardar) => ipcRenderer.invoke('cal:importar', o, !!guardar),
-  calDia: (fecha, texto) => ipcRenderer.invoke('cal:dia', fecha, texto),
+  calDia: (fecha, texto, quitar) => ipcRenderer.invoke('cal:dia', fecha, texto, !!quitar),
   calActividad: (accion, raw, a) => ipcRenderer.invoke('cal:actividad', accion, raw, a),
   status: () => ipcRenderer.invoke('git:status'),
   sync: () => ipcRenderer.invoke('git:sync'),

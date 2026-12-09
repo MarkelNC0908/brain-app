@@ -160,15 +160,40 @@ function diferencias(antes, despues) {
   return out;
 }
 // Cambia una celda de la tabla. Devuelve el Markdown nuevo o null si la fecha no está en el calendario.
-function cambiaDia(md, fecha, texto) {
+// Días fuera de la tabla semanal (un sábado, un día de recuperación, fuera del curso): van en una tabla aparte al final del calendario,
+// con celdas «AAAA-MM-DD SIGLA» como las demás, así que el lector de la app y el del móvil los ven sin cambios. Importar el Excel la regenera (sale en la lista de cambios).
+const MARCA_EXTRA = '<!-- brain-dias-extra -->';
+const CAB_EXTRA = ['## Días añadidos a mano', '', MARCA_EXTRA, '', '| Día |', '|---|'];
+function cambiaDia(md, fecha, texto, opts = {}) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) throw new Error('Fecha no válida');
   const t = limpiaCelda(texto); let hecho = false;
   const nl = /\r\n/.test(md) ? '\r\n' : '\n';
-  const lineas = String(md).split(/\r?\n/).map(l => {
+  let lineas = String(md).split(/\r?\n/);
+  const iExtra = lineas.findIndex(l => l.trim() === MARCA_EXTRA);
+  // quitar un día añadido a mano: se borra su fila (los de la tabla semanal se quedan como «sin clase»)
+  if (opts.quitar) {
+    if (iExtra < 0) return null;
+    const i = lineas.findIndex((l, k) => k > iExtra && /^\s*\|/.test(l) && l.split('|').some(c => c.trim().startsWith(fecha)));
+    if (i < 0) return null; lineas.splice(i, 1); return lineas.join(nl);
+  }
+  lineas = lineas.map(l => {
     if (hecho || !/^\s*\|/.test(l) || !l.includes(fecha)) return l;
     return l.split('|').map(c => { if (!hecho && c.trim().startsWith(fecha)) { hecho = true; return ` ${fecha}${t ? ' ' + t : ''} `; } return c; }).join('|');
   });
-  return hecho ? lineas.join(nl) : null;
+  if (hecho) return lineas.join(nl);
+  if (!opts.anadir || !t) return null;
+  const fila = `| ${fecha} ${t} |`;
+  if (iExtra < 0) { while (lineas.length && lineas[lineas.length - 1].trim() === '') lineas.pop(); lineas.push('', ...CAB_EXTRA, fila, ''); return lineas.join(nl); }
+  // en orden de fecha dentro de la tabla de días añadidos
+  let fin = iExtra + 1; while (fin < lineas.length && (lineas[fin].trim() === '' && fin === iExtra + 1 || /^\s*\|/.test(lineas[fin]))) fin++;
+  let pos = fin;
+  for (let k = iExtra + 1; k < fin; k++) { const m = lineas[k].match(/\|\s*(\d{4}-\d{2}-\d{2})/); if (m && m[1] > fecha) { pos = k; break; } }
+  lineas.splice(pos, 0, fila); return lineas.join(nl);
+}
+// ¿está la fecha en la tabla de días añadidos a mano?
+function esDiaExtra(md, fecha) {
+  const l = String(md || '').split(/\r?\n/), i = l.findIndex(x => x.trim() === MARCA_EXTRA);
+  return i >= 0 && l.slice(i + 1).some(x => /^\s*\|/.test(x) && x.split('|').some(c => c.trim().startsWith(fecha)));
 }
 
 // ---------- Actividades propias: 01-Curso/actividades.md ----------
@@ -203,4 +228,4 @@ function archivoCalendario(vault) { const d = path.join(vault, DIR); try { retur
 function escribe(abs, txt) { fs.mkdirSync(path.dirname(abs), { recursive: true }); const tmp = abs + '.tmp-' + process.pid; fs.writeFileSync(tmp, txt, 'utf8'); fs.renameSync(tmp, abs); }
 const leeSi = (abs) => { try { return fs.readFileSync(abs, 'utf8'); } catch { return ''; } };
 
-module.exports = { leerLibro, semanasDeHoja, resumenHojas, sugerirSigla, aMarkdown, configPrevia, celdasDe, diferencias, cambiaDia, parseActividades, cambiaActividades, lineaActividad, celdaClase, archivoCalendario, escribe, leeSi, DIR };
+module.exports = { leerLibro, semanasDeHoja, resumenHojas, sugerirSigla, aMarkdown, configPrevia, celdasDe, diferencias, cambiaDia, esDiaExtra, parseActividades, cambiaActividades, lineaActividad, celdaClase, archivoCalendario, escribe, leeSi, DIR };
