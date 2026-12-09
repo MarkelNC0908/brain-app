@@ -116,14 +116,67 @@ ipcMain.handle('vault:index', async (e) => {
 });
 ipcMain.handle('file:open', async (e, rel) => { const abs = realPaths.get(rel); if (!fromWin(e) || !abs) return { ok: false }; const err = await shell.openPath(abs); return err ? { ok: false, msg: err } : { ok: true }; });
 ipcMain.handle('vault:pick', (e) => { if (fromWin(e) && win) win.webContents.send('ui:editprofile'); });   // «cambiar carpeta» ahora es editar el perfil
-// Horario: solo lectura de 01-Curso/calendario*.md y 01-Curso/curso.md del Brain (nombres fijos, nada más)
+// Horario: 01-Curso/calendario*.md y 01-Curso/curso.md del Brain (nombres fijos, nada más) y las actividades propias de 01-Curso/actividades.md
+const calMod = require('./calendario');
+let calLibro = null;   // último .xlsx elegido en «Importar Excel» (se lee una vez y se guarda aquí hasta importar)
 ipcMain.handle('horario:data', (e) => {
   if (!fromWin(e) || !vault) return { ok: false, msg: 'Sin carpeta del Brain' };
   try {
-    const dir = path.join(vault, '01-Curso'), calf = fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => /^calendario[^/\\]*\.md$/i.test(f)).sort()[0] : null;
-    if (!calf) return { ok: false, msg: 'No hay calendario en 01-Curso (calendario*.md)' };
-    const cur = path.join(dir, 'curso.md');
-    return { ok: true, fuente: '01-Curso/' + calf, cal: fs.readFileSync(path.join(dir, calf), 'utf8'), curso: fs.existsSync(cur) ? fs.readFileSync(cur, 'utf8') : '' };
+    const dir = path.join(vault, calMod.DIR), calf = calMod.archivoCalendario(vault), editable = L.esBrain(vault);
+    const acts = calMod.parseActividades(calMod.leeSi(path.join(dir, 'actividades.md'))), cur = path.join(dir, 'curso.md');
+    if (!calf) return { ok: false, msg: 'No hay calendario en 01-Curso (calendario*.md)', editable, acts };
+    return { ok: true, fuente: calMod.DIR + '/' + calf, cal: fs.readFileSync(path.join(dir, calf), 'utf8'), curso: fs.existsSync(cur) ? fs.readFileSync(cur, 'utf8') : '', editable, acts };
+  } catch (err) { return { ok: false, msg: String(err.message || err) }; }
+});
+// Solo en un Brain (en una carpeta de apuntes, 01-Curso aparecería como una asignatura más)
+const calPuede = (e) => (!fromWin(e) || !vault ? 'No permitido' : !L.esBrain(vault) ? 'El calendario solo se puede cambiar en un Brain (con 01-Curso y 02-Asignaturas)' : '');
+// 1) elegir el .xlsx: devuelve las hojas con sus códigos y la sigla propuesta para cada uno
+ipcMain.handle('cal:elegir', async (e) => {
+  const no = calPuede(e); if (no) return { ok: false, msg: no };
+  const r = await dialog.showOpenDialog(win, { title: 'Elige el Excel del calendario', properties: ['openFile'], filters: [{ name: 'Excel', extensions: ['xlsx', 'xlsm'] }] });
+  if (r.canceled || !r.filePaths[0]) return { ok: false, cancelado: true };
+  try {
+    const f = r.filePaths[0], st = fs.statSync(f); if (st.size > 30 * 1024 * 1024) return { ok: false, msg: 'El archivo pasa de 30 MB: no parece un calendario' };
+    const libro = await calMod.leerLibro(fs.readFileSync(f)), hojas = calMod.resumenHojas(libro).filter(h => h.semanas > 0);
+    if (!hojas.length) return { ok: false, msg: 'No encuentro ninguna hoja con semanas (una fila con las fechas de lunes a viernes y debajo las franjas «17:30 - 20:00»)' };
+    calLibro = { libro, nombre: path.basename(f) };
+    const calf = calMod.archivoCalendario(vault), previo = calf ? calMod.configPrevia(calMod.leeSi(path.join(vault, calMod.DIR, calf))) : null, asig = cursosMod.asignaturas(vault);
+    for (const h of hojas) for (const c of h.codigos) c.sigla = calMod.sugerirSigla(c, asig, cursosMod, previo && previo.mapa);
+    diag.info('calendario', 'leído ' + calLibro.nombre + ' (' + hojas.map(h => h.nombre + ': ' + h.semanas + ' semanas').join(', ') + ')');
+    return { ok: true, archivo: calLibro.nombre, hojas, previo, destino: calMod.DIR + '/' + (calf || 'calendario.md') };
+  } catch (err) { calLibro = null; return { ok: false, msg: 'No se pudo leer el Excel: ' + String(err.message || err) }; }
+});
+// 2) vista previa (guardar = false) o importación (guardar = true) con la hoja, los códigos → siglas y los textos de festivo elegidos
+ipcMain.handle('cal:importar', (e, o, guardar) => {
+  const no = calPuede(e); if (no) return { ok: false, msg: no };
+  if (!calLibro) return { ok: false, msg: 'Vuelve a elegir el Excel' };
+  try {
+    const hoja = calLibro.libro.hojas.find(h => h.nombre === (o && o.hoja)); if (!hoja) return { ok: false, msg: 'Esa hoja no está en el Excel' };
+    const mapa = {}; for (const [k, v] of Object.entries((o && o.mapa) || {})) mapa[String(k).slice(0, 40)] = /^[a-z0-9-]{0,16}$/i.test(String(v || '')) ? String(v || '').toLowerCase() : '';
+    const calf = calMod.archivoCalendario(vault) || 'calendario.md', abs = path.join(vault, calMod.DIR, calf), antes = calMod.leeSi(abs);
+    const md = calMod.aMarkdown(calMod.semanasDeHoja(hoja, calLibro.libro.base1904), { hoja: hoja.nombre, mapa, gris: o.gris, vacio: o.vacio, origen: calLibro.nombre, hoy: hoyISO() });
+    const cambios = calMod.diferencias(antes, md);
+    if (!guardar) return { ok: true, cambios, nuevo: !antes, destino: calMod.DIR + '/' + calf };
+    calMod.escribe(abs, md); diag.info('calendario', `importada la hoja «${hoja.nombre}» de ${calLibro.nombre} en ${calMod.DIR}/${calf} (${cambios.length} día(s) cambiados)`); calLibro = null;
+    return { ok: true, cambios: cambios.length, destino: calMod.DIR + '/' + calf };
+  } catch (err) { return { ok: false, msg: String(err.message || err) }; }
+});
+// Cambiar un día a mano (texto de la celda: «BRS», «AFI (ON) / INC», «**Festivo**»…)
+ipcMain.handle('cal:dia', (e, fecha, texto) => {
+  const no = calPuede(e); if (no) return { ok: false, msg: no };
+  try {
+    const calf = calMod.archivoCalendario(vault); if (!calf) return { ok: false, msg: 'No hay calendario: importa primero el Excel' };
+    const abs = path.join(vault, calMod.DIR, calf), md = calMod.cambiaDia(calMod.leeSi(abs), String(fecha || ''), String(texto || '').slice(0, 200));
+    if (md == null) return { ok: false, msg: 'Ese día no está en el calendario' };
+    calMod.escribe(abs, md); diag.info('calendario', `${fecha} cambiado a mano`); return { ok: true };
+  } catch (err) { return { ok: false, msg: String(err.message || err) }; }
+});
+// Actividades propias: accion 'nueva' | 'editar' | 'borrar'; raw = la línea tal como se leyó
+ipcMain.handle('cal:actividad', (e, accion, raw, a) => {
+  const no = calPuede(e); if (no) return { ok: false, msg: no };
+  try {
+    const abs = path.join(vault, calMod.DIR, 'actividades.md');
+    calMod.escribe(abs, calMod.cambiaActividades(calMod.leeSi(abs), String(accion || ''), String(raw || ''), a || {})); return { ok: true };
   } catch (err) { return { ok: false, msg: String(err.message || err) }; }
 });
 ipcMain.handle('dash:move', (e, card, col, nota) => {

@@ -30,6 +30,8 @@ function hoyToca(redibuja) {
   if (d && d.bloques) { d.bloques.forEach((b, i) => { if (!b) return; const s = (b.sigla || '').toLowerCase(), c = el('span', 'hoy-c'); c.style.setProperty('--c', COLOR[s] || 'var(--acc)'); c.textContent = `${(hor.franjas && hor.franjas[i]) || 'Bloque ' + (i + 1)} · ${b.sigla}${b.on ? ' (online)' : ''}`; c.onclick = () => NOMBRES[s] && goSubject(s); fil.append(c); }); }
   else if (d && d.festivo) fil.append(el('span', 'dsub', 'Hoy: ' + d.festivo));
   else if (hor && hor.ok) fil.append(el('span', 'dsub', 'Hoy no hay clase en el horario.'));
+  // actividades propias de hoy (01-Curso/actividades.md, se añaden en Horario)
+  for (const a of (hor && hor.acts ? hor.acts : []).filter(x => x.fecha === hoy)) { const c = el('span', 'hoy-c'); c.style.setProperty('--c', COLOR[(a.sigla || '').toLowerCase()] || 'var(--acc)'); c.textContent = `🗓 ${a.hora ? a.hora + ' · ' : ''}${a.sigla ? a.sigla + ' · ' : ''}${a.titulo}`; c.onclick = () => showHorario(); fil.append(c); }
   if (fil.childNodes.length) box.append(fil);
   // entregas y exámenes de los próximos 7 días
   const prox = (dash && dash.items ? dash.items : []).filter(i => (i.col === 'todo' || i.col === 'doing') && i.fecha && i.tipo !== 'calendario' && i.tipo !== 'tarea' && diasHasta(i.fecha) >= 0 && diasHasta(i.fecha) <= 7).sort((a, b) => a.fecha < b.fecha ? -1 : 1).slice(0, 5);

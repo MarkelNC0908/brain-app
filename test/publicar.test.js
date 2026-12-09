@@ -45,7 +45,7 @@ try {
   t('mensaje «apuntes:» si solo hay apuntes', /^apuntes: 1 nota\(s\)/.test(P.mensaje([{ path: '02-Asignaturas/brs/apuntes/x.md' }])));
 
   // Commit y push con los mismos pathspecs que main.js
-  git(['add', '-A', '--', ...P.PATHSPECS]); git(['commit', '-q', '-m', P.mensaje(lista), '--', ...P.PATHSPECS]); git(['push', '-q']);
+  git(['add', '--', ...rutas]); git(['commit', '-q', '-m', P.mensaje(lista), '--', ...rutas]); git(['push', '-q']);   // como main.js: la lista exacta (los pathspecs sin ficheros harían fallar a git add)
   const subidos = git(['show', '--name-only', '--format=', 'HEAD']).trim().split('\n').sort();
   t('el commit lleva exactamente las 3 notas', subidos.join('|') === rutas.join('|'));
   t('en el remoto la defensa queda con 8/10', /grade: 8\/10/.test(git(['show', 'main:02-Asignaturas/brs/entregas/2026-11-29-defensa-practica-2.md'], remoto)));
@@ -83,6 +83,11 @@ try {
   escribe('02-Asignaturas/brs/entregas/2026-10-11-practica-1.md', '---\ntype: entrega\nstatus: calificada\n---\n');
   const rec = P.recortes(git(['diff', '--numstat', '-z', 'HEAD', '--', ...P.PATHSPECS]));
   t('aviso de nota recortada', rec['02-Asignaturas/brs/entregas/2026-10-11-practica-1.md'] >= 30);
+  // Horario (1.0.31): el calendario y las actividades también se publican; el resto de 01-Curso no
+  git(['checkout', 'HEAD', '--', '02-Asignaturas/brs/entregas/2026-10-11-practica-1.md']);
+  escribe('01-Curso/calendario-grupo-a.md', '| 1 | 2026-12-14 PPS |\n'); escribe('01-Curso/actividades.md', '- 2026-12-12 · Repasar [verificado]\n'); escribe('01-Curso/curso.md', '# Curso cambiado\n');
+  const cal = estado().map(f => f.path).sort();
+  t('entran el calendario y las actividades (no curso.md)', cal.join('|') === '01-Curso/actividades.md|01-Curso/calendario-grupo-a.md');
   t('un cambio pequeño no avisa', Object.keys(P.recortes('3\t2\tx.md\0' + '0\t19\ty.md\0' + '15\t25\tz.md\0')).length === 0);
 } catch (e) { t('error inesperado: ' + e.message, false); }
 finally { try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {} }

@@ -6,6 +6,8 @@ const PATHSPECS = [
   ':(glob)02-Asignaturas/*/apuntes/**/*.md',    // apuntes (editor, «Guardar como apunte»)
   ':(glob)02-Asignaturas/*/entregas/**/*.md',   // entregas (mover tarjetas, notas nuevas desde el Dashboard)
   ':(glob)02-Asignaturas/*/*.md',               // ficha de cada asignatura (registro de cambios al mover una tarjeta)
+  ':(glob)01-Curso/calendario*.md',             // calendario (Horario › Importar Excel o Cambiar días)
+  ':(glob)01-Curso/actividades.md',             // actividades propias (Horario › Actividad)
 ];
 
 // Convierte la salida de `git status --porcelain -z -uall` en la lista que enseña la ventana de publicar.
