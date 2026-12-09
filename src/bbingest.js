@@ -112,8 +112,11 @@ function parseNotas(texto) {
   const fecha = /^\d{1,2}\/\d{1,2}\/\d{2,4}$/, nota = /^(\d+(?:[.,]\d+)?\/\d+(?:[.,]\d+)?|Sin calificar)$/i, intento = /^(Se entreg|No se entreg|Intento\s+\d+|Intentos? posibles|\d+ intentos? posibles|Borrador guardado)/i;   // anotaciones de la fila anterior («No se entregó ningún intento», «Intento 2 iniciado (0 atrasado)», «Intentos posibles ilimitados»…), no son un elemento nuevo
   const estado = /^(Calificado|Enviado|Sin enviar|Sin abrir|No enviado|Sin entregar|Atrasado|Entregado|Pendiente|Completado|Vencido|Borrador|En curso|Necesita calificaci[oó]n|Exento|Continuo)$/i;   // «Sin abrir»: tarea publicada que aún no has empezado
   const rows = []; let cur = null;
+  // 1.0.32: Blackboard añade bajo cada elemento «Calificación final: 10 puntos de 10 puntos posibles» (y el total del curso) y marca las entregas tardías con «(Atrasado)» entre el nombre y la fecha
+  const totalBB = /^Calificaci[oó]n final\b/i, tarde = /^\((?:atrasado|tarde|late)\)$/i;
   for (const tk of toks.slice(i0 + 1)) {
-    if (/^Vista$/i.test(tk)) continue;
+    if (/^Vista$/i.test(tk) || totalBB.test(tk)) continue;
+    if (tarde.test(tk)) { const f = cur || rows[rows.length - 1]; if (f) f.atrasado = true; continue; }   // no es un elemento nuevo: es de la fila en curso
     if (!cur) { cur = { nombre: tk }; continue; }
     if (intento.test(tk)) cur.intentos = tk;
     else if (fecha.test(tk)) cur.fecha = tk;
@@ -192,8 +195,8 @@ function filaNota(r) {
   return { nombre: r.nombre, estado: r.estado || '', fecha: isoFecha(r.fecha), nota: m ? num(m[1]) : null, max: m ? num(m[2]) : null, notaTexto: m ? `${m[1]}/${m[2]}` : '', sinCalificar: /^Sin calificar$/i.test(r.nota || '') };
 }
 // El texto de la página mete ruido entre las filas: paginador («Página 1 de 1»), «La calificación está completa.» (marca de la fila anterior) y la asistencia (no es un trabajo ni un examen)
-const RUIDO_NOTAS = /^(la calificaci[oó]n est[aá] (in)?completa\.?|p[aá]gina(\s+\d+)?(\s+de\s+\d+)?|de\s+\d+|\d+)$/i;
-const ANOT_NOTAS = /^(No se entreg[oó] ning[uú]n intento|Se entreg|Intento\s+\d+|Intentos? posibles|\d+ intentos? posibles|Borrador guardado|Sin abrir)$|^(No se entreg|Se entreg|Intento\s+\d+|Intentos? posibles)/i;
+const RUIDO_NOTAS = /^(la calificaci[oó]n est[aá] (in)?completa\.?|calificaci[oó]n final\b.*|p[aá]gina(\s+\d+)?(\s+de\s+\d+)?|de\s+\d+|\d+)$/i;
+const ANOT_NOTAS = /^(\((?:atrasado|tarde|late)\)|No se entreg[oó] ning[uú]n intento|Se entreg|Intento\s+\d+|Intentos? posibles|\d+ intentos? posibles|Borrador guardado|Sin abrir)$|^(No se entreg|Se entreg|Intento\s+\d+|Intentos? posibles)/i;
 function limpiaFilas(filas) {
   const out = [];
   for (const r of filas || []) {
@@ -219,11 +222,13 @@ function cambiosNotas(prev, nuevo) {
   return out;
 }
 let notasCache = null;
+// El aviso de «nota nueva» guardado por un lector anterior puede traer filas que no son elementos («(Atrasado)», «Calificación final: …»)
+const limpiaAviso = (u) => { if (!u || !Array.isArray(u.lista)) return u || null; const lista = u.lista.filter(x => !RUIDO_NOTAS.test(String(x.nombre || '').trim()) && !ANOT_NOTAS.test(String(x.nombre || '').trim())); return lista.length ? { ...u, lista } : null; };
 function notasEstado() {
   if (!CTX) return { status: 'no-aplica' };
   if (!CTX.campus) return { status: 'sin-campus' };
   if (!notasCache) { try { notasCache = JSON.parse(fs.readFileSync(CTX.notasFile, 'utf8')); } catch { notasCache = { cursos: [], leido: null }; } }
-  return { status: notasCache.leido ? 'ok' : 'nunca', leido: notasCache.leido, ultimosCambios: notasCache.ultimosCambios || null, cursos: (notasCache.cursos || []).map(c => ({ ...c, filas: limpiaFilas(c.filas) })) };
+  return { status: notasCache.leido ? 'ok' : 'nunca', leido: notasCache.leido, ultimosCambios: limpiaAviso(notasCache.ultimosCambios), cursos: (notasCache.cursos || []).map(c => ({ ...c, filas: limpiaFilas(c.filas) })) };
 }
 let leyendoNotas = null;
 async function notasLeer(vault) {

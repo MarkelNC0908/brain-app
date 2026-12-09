@@ -290,8 +290,12 @@ const STALE_DAYS = 7;   // si el Brain no se actualiza en más de 7 días, el LE
 const COLS = [['todo', 'Por hacer'], ['doing', 'En curso'], ['sent', 'Entregado'], ['done', 'Corregido']];
 let dashFilter = 'ALL', dashMsg = null;
 const fdate = (d) => d ? new Date(d + 'T00:00').toLocaleDateString('es-ES', { day: 'numeric', month: 'short' }) : 'sin fecha';
-async function loadDash() { try { dash = await window.brain.dashData(); } catch (e) { dash = { error: String(e) }; } updateBell(); if (view === 'dash') drawDash(); else if (view === 'avisos') drawAvisos(); else if (view === 'horario') drawHorario(); else if (view === 'notas') drawNotas(); else if (view === 'plan' && typeof drawPlan === 'function') drawPlan(); }
-async function loadBB() { try { bb = await window.brain.bbState(); } catch { bb = null; } updateBell(); if (view === 'dash') drawDash(); else if (view === 'avisos') drawAvisos(); else if (view === 'ajustes') pintaSesion(); if (typeof hoyToca === 'function') hoyToca(true); }
+// 1.0.32: el Brain cambia a menudo (una ingesta con Claude escribe decenas de ficheros) y cada cambio recalculaba el dashboard y reconstruía la pantalla
+// abierta aunque no cambiara nada visible: Avisos «se recargaba todo el rato» y la lista de «Ingestar novedades» volvía arriba. Ahora solo se repinta si cambian los datos.
+let firmaDash = null, firmaBB = null;
+const firmaDe2 = (o, fuera) => { try { return JSON.stringify(o, (k, v) => (fuera.includes(k) ? undefined : v)); } catch { return String(Math.random()); } };
+async function loadDash() { try { dash = await window.brain.dashData(); } catch (e) { dash = { error: String(e) }; } updateBell(); const f = firmaDe2(dash, ['generado']); if (f === firmaDash) { if (typeof hoyToca === 'function' && view === 'notes') hoyToca(true); return; } firmaDash = f; if (view === 'dash') drawDash(); else if (view === 'avisos') drawAvisos(); else if (view === 'horario') drawHorario(); else if (view === 'notas') drawNotas(); else if (view === 'plan' && typeof drawPlan === 'function') drawPlan(); }
+async function loadBB() { try { bb = await window.brain.bbState(); } catch { bb = null; } updateBell(); const f = firmaDe2(bb, []); if (f === firmaBB) return; firmaBB = f; if (view === 'dash') drawDash(); else if (view === 'avisos') drawAvisos(); else if (view === 'ajustes') pintaSesion(); if (typeof hoyToca === 'function') hoyToca(true); }
 const diasHasta = (f) => Math.round((new Date(f + 'T00:00') - new Date(dash.hoy + 'T00:00')) / 864e5);
 const cercanas = () => dash && dash.items ? dash.items.filter(i => (i.col === 'todo' || i.col === 'doing') && i.fecha && diasHasta(i.fecha) >= 0 && diasHasta(i.fecha) <= 7) : [];
 // Avisos «sin ver»: una entrega cercana avisa una vez por tramo (7 días, 3, 1 y hoy), igual que la notificación del sistema; al abrir Avisos se marca como vista y la campana se apaga
@@ -329,7 +333,7 @@ function dashLed() {
   return m.length ? { cls: 'warn', text: 'Revisar: ' + m.join(' · ') } : { cls: 'ok', text: 'Al día · ' + base + (gitInfo.state === 'nogit' ? '' : ' · GitHub sincronizado') };
 }
 function drawAvisos() {
-  const keep = doc.scrollTop; doc.replaceChildren(); $('#crumb').textContent = 'Avisos';
+  const keep = doc.scrollTop, ib = doc.querySelector('#ing .ibody'), keepIb = ib ? ib.scrollTop : 0; doc.replaceChildren(); $('#crumb').textContent = 'Avisos';
   const head = el('div', 'dh'); head.append(el('h1', null, 'Avisos')); doc.append(head);
   const box = el('div', 'av');
   if (!dash) box.append(el('div', 'dsub', 'Calculando entregas…'));
@@ -349,7 +353,7 @@ function drawAvisos() {
   for (const n of ((bb && bb.novedades) || []).slice(0, 8)) {
     const r = el('div', 'avrow ' + (bbNuevos.has(n.fecha + '|' + n.texto) ? 'nw' : 'old')); r.append(el('span', 'd', n.fecha.replace(/ de 20\d\d/, '').replace(' de ', ' ')), el('span', null, `${n.sigla} · ${n.texto}`)); r.onclick = () => n.href && window.brain.external(n.href); box.append(r);
   }
-  doc.append(box); if (ing) doc.append(ingPanel()); doc.scrollTop = keep;
+  doc.append(box); if (ing) doc.append(ingPanel()); doc.scrollTop = keep; { const ib2 = doc.querySelector('#ing .ibody'); if (ib2 && keepIb) ib2.scrollTop = keepIb; }   // la lista de la ingesta tiene su propio scroll
   // al verlos se dan por vistos: la campana se apaga hasta que haya algo nuevo (sin recargar la pantalla, para no perder el resaltado)
   if (prox.length) { for (const i of prox) vistos.add(kAviso(i)); guardaVistos(vistos); }
   if (bb && bb.sinVer && !bbMarcando) { bbMarcando = true; window.brain.bbSeen().then(r => { bb = r; updateBell(); }); }
@@ -430,7 +434,7 @@ async function doMove(card, col, nota) {
   const r = await window.brain.dashMove(card, col, nota);
   const name = COLS.find(c => c[0] === col)[1];
   dashMsg = r.ok ? { text: `«${card.titulo}» movida a ${name}${r.created ? ' · nota de entrega creada' : ''} · guardado en ${r.nota}` } : { err: true, text: 'No se pudo mover: ' + r.msg };
-  await loadDash(); refreshStatus();
+  firmaDash = null; await loadDash(); refreshStatus();   // repinta siempre: el mensaje de resultado cambia aunque los datos no
 }
 const gm = $('#gmodal'); let pendingMove = null;
 function moveCard(card, col) {
