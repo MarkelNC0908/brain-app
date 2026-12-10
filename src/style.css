@@ -277,10 +277,10 @@ body:not([data-os=darwin]) #bar{height:40px}
 @media(prefers-color-scheme:dark){:root{--glass-rgb:30,30,34}}
 html,body{font-family:var(--font,-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif)}
 #fondo{position:fixed;inset:0;z-index:-1;pointer-events:none;overflow:hidden;display:none}
-#fondo i{position:absolute;inset:0;background:center/cover no-repeat;filter:blur(var(--fblur))}
+#fondo i{position:absolute;inset:0;background:center/cover no-repeat}
 #fondo::after{content:"";position:absolute;inset:0;background:rgba(0,0,0,var(--velo))}
 body.ap-fondo #fondo{display:block}
-body.ap-fblur #fondo i{transform:scale(1.06)}
+body.ap-fblur #fondo i{filter:blur(var(--fblur));transform:scale(1.06)}   /* el filtro solo con desenfoque: blur(0) también obligaba a pasar el fondo por un filtro */
 /* con fondo: lateral y panel principal translúcidos para que se vea la imagen; con un mínimo de opacidad para que el texto gris se siga leyendo sobre fotos claras */
 body.ap-fondo #side{background:rgba(var(--glass-rgb),.6);backdrop-filter:blur(var(--glass-blur)) saturate(160%)}
 body.ap-fondo #main{background:rgba(var(--glass-rgb),.9)}
@@ -301,7 +301,9 @@ body.ap-anim-suave :where(.card,.kc,.rs-card,.msg-row,.pl-dia){transition:transf
 body.ap-anim-suave :where(.card,.kc,.rs-card,.msg-row,.pl-dia):hover{transform:translateY(-2px)}
 body.ap-anim-viva :where(.card,.kc,.rs-card,.msg-row,.pl-dia){transition:transform .25s cubic-bezier(.2,1.4,.4,1),box-shadow .25s}
 body.ap-anim-viva :where(.card,.kc,.rs-card,.msg-row,.pl-dia):hover{transform:translateY(-3px) scale(1.02);box-shadow:0 10px 26px #0004}
-body.ap-anim-viva #fondo i{animation:ap-zoom 24s ease-in-out infinite alternate}
+body.ap-anim-viva #fondo i{animation:ap-zoom 24s ease-in-out infinite alternate;will-change:transform}
+/* con la ventana en segundo plano o minimizada el zoom del fondo se para (desenfocado, repintaba el fondo en cada fotograma) */
+body.ap-pausa #fondo i{animation-play-state:paused}
 @media(prefers-reduced-motion:reduce){body[class*=ap-anim] *,body[class*=ap-anim] #fondo i{animation:none!important;transition:none!important}}
 /* controles de Ajustes › Apariencia */
 .ap-h{margin:16px 0 4px;font-size:12px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--mut)}

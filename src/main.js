@@ -56,7 +56,27 @@ function walk(dir, rel, out) {
   }
 }
 
-function buildIndex() {
+// Lectura de los apuntes sin bloquear el proceso principal. En una carpeta de iCloud un fichero puede tardar en servirse
+// (ETIMEDOUT/EINTR, ~0,6 s cada uno): con readFileSync la app entera se quedaba congelada mientras tanto.
+// Caché por ruta con su mtime y tamaño: lo que no ha cambiado no se vuelve a leer y, si una lectura falla, vale la última copia buena
+// (antes el apunte desaparecía del índice hasta la siguiente recarga y la app repintaba el lateral dos veces).
+const cacheApuntes = new Map();   // ruta absoluta → { mtimeMs, size, raw }
+async function leeApunte(abs, rel, maxBytes = Infinity) {
+  const c = cacheApuntes.get(abs);
+  let st; try { st = await fs.promises.stat(abs); } catch (err) { if (err.code === 'ENOENT') { cacheApuntes.delete(abs); return null; } if (c) return c.raw; diag.aviso('apuntes', `no se pudo leer ${rel}: ${err.code || err.message}`); return null; }
+  if (c && c.mtimeMs === st.mtimeMs && c.size === st.size) return c.raw;
+  if (st.size >= maxBytes) return '';
+  try { const raw = await fs.promises.readFile(abs, 'utf8'); cacheApuntes.set(abs, { mtimeMs: st.mtimeMs, size: st.size, raw }); return raw; }
+  catch (err) { diag.aviso('apuntes', `no se pudo leer ${rel}: ${err.code || err.message}${c ? ' (se usa la última copia leída)' : ''}`); return c ? c.raw : null; }   // un apunte ilegible se salta
+}
+// Ejecuta fn sobre cada elemento con como mucho «n» a la vez y conserva el orden
+async function enParalelo(lista, n, fn) {
+  const out = new Array(lista.length); let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, lista.length) }, async () => { while (i < lista.length) { const k = i++; out[k] = await fn(lista[k], k); } }));
+  return out;
+}
+
+async function buildIndex() {
   realPaths.clear();
   const mk = (rel, raw, sigla, abs, externo) => {
     raw = String(raw).replace(/\r\n?/g, '\n');   // apuntes con saltos de línea de Windows (CRLF): se normalizan para que definiciones, tarjetas y búsqueda funcionen igual en todos los sistemas
@@ -65,29 +85,27 @@ function buildIndex() {
   };
   if (!L.esBrain(vault)) {
     // Carpeta de apuntes libre: cada subcarpeta es una asignatura; las rutas «02-Asignaturas/<sigla>/apuntes/…» son virtuales
-    const out = [];
-    for (const a of L.asignaturasDirs(vault)) for (const f of L.archivos(vault, a.sigla)) {
-      const rel = `02-Asignaturas/${a.sigla}/apuntes/${f.rel}`; realPaths.set(rel, f.abs);
-      if (f.texto) { let raw = ''; try { if (fs.statSync(f.abs).size < 3 * 1024 * 1024) raw = fs.readFileSync(f.abs, 'utf8'); } catch {} out.push(mk(rel, raw, a.sigla, f.abs, false)); }
-      else out.push({ path: rel, base: path.basename(f.rel, path.extname(f.rel)), ext: path.extname(f.rel).slice(1).toLowerCase(), title: path.basename(f.rel), sigla: a.sigla.toUpperCase(), type: '', updated: '', meta: {}, body: '', externo: true });
-    }
-    return out;
+    const fich = [];
+    for (const a of L.asignaturasDirs(vault)) for (const f of L.archivos(vault, a.sigla)) { const rel = `02-Asignaturas/${a.sigla}/apuntes/${f.rel}`; realPaths.set(rel, f.abs); fich.push({ a, f, rel }); }
+    return enParalelo(fich, 8, async ({ a, f, rel }) => {
+      if (f.texto) return mk(rel, (await leeApunte(f.abs, rel, 3 * 1024 * 1024)) || '', a.sigla, f.abs, false);
+      return { path: rel, base: path.basename(f.rel, path.extname(f.rel)), ext: path.extname(f.rel).slice(1).toLowerCase(), title: path.basename(f.rel), sigla: a.sigla.toUpperCase(), type: '', updated: '', meta: {}, body: '', externo: true };
+    });
   }
   const files = [];
   walk(path.join(vault, '02-Asignaturas'), '02-Asignaturas', files);
-  const out = [];
-  for (const f of files.filter(f => /^02-Asignaturas\/[^/]+\/apuntes\/.+\.md$/i.test(f.rel))) {
-    let raw; try { raw = fs.readFileSync(f.abs, 'utf8'); } catch (err) { diag.aviso('apuntes', `no se pudo leer ${f.rel}: ${err.code || err.message}`); continue; }   // un apunte ilegible se salta
+  const leidos = await enParalelo(files.filter(f => /^02-Asignaturas\/[^/]+\/apuntes\/.+\.md$/i.test(f.rel)), 8, async (f) => {
+    const raw = await leeApunte(f.abs, f.rel); if (raw == null) return null;
     const n = mk(f.rel, raw, '', f.abs, false);
-    n.sigla = (n.meta.sigla || (f.rel.match(/^02-Asignaturas\/([^/]+)/) || [])[1] || '').toUpperCase(); out.push(n);
-  }
-  return out;
+    n.sigla = (n.meta.sigla || (f.rel.match(/^02-Asignaturas\/([^/]+)/) || [])[1] || '').toUpperCase(); return n;
+  });
+  return leidos.filter(Boolean);
 }
 
 // Carpeta libre: los PDF, Word y PowerPoint aportan su texto (extraído en local y guardado en caché) a la búsqueda y a «Preguntar». Presupuesto de tiempo para no retrasar el arranque: lo que falte se hace en la siguiente carga.
 const extraer = require('./extraer');
 async function buildIndexAsync() {
-  const idx = buildIndex();
+  const idx = await buildIndex();
   if (L.esBrain(vault)) return idx;   // en un Brain los originales están en _entrada: no se leen fuera de una ingesta
   const cache = path.join(app.getPath('userData'), 'textcache'), t0 = Date.now();
   for (const n of idx) {
@@ -122,7 +140,7 @@ function watch() {
   watcher = { close: () => ws.forEach(w => { try { w.close(); } catch {} }) };
 }
 
-function setVault(p) { vault = p; watch(); }
+function setVault(p) { if (p !== vault) cacheApuntes.clear(); vault = p; watch(); }
 
 ipcMain.handle('vault:index', async (e) => {
   if (!fromWin(e) || !vault) return { ok: false };
@@ -351,10 +369,10 @@ ipcMain.handle('ajustes:set', (e, patch) => {
   aplicaTema(); return { ok: true, ...a, atajoOk: aplicaAtajo() };
 });
 // Fichas de recursos/ (.md): el visor de PDF busca en ellas la ruta del PDF y Simulacros los bancos de test. No entran en el índice de apuntes.
-ipcMain.handle('recursos:lista', (e) => {
+ipcMain.handle('recursos:lista', async (e) => {
   if (!fromWin(e) || !vault || !L.esBrain(vault)) return [];
   const files = []; try { walk(path.join(vault, '02-Asignaturas'), '02-Asignaturas', files); } catch { return []; }
-  return files.filter(f => /^02-Asignaturas\/[^/]+\/recursos\/[^/]+\.md$/i.test(f.rel)).slice(0, 800).map(f => { let raw = ''; try { if (fs.statSync(f.abs).size < 2 * 1024 * 1024) raw = fs.readFileSync(f.abs, 'utf8'); } catch {} const { meta, body } = parseFrontmatter(String(raw).replace(/\r\n?/g, '\n')); return { path: f.rel, base: path.basename(f.rel, '.md'), title: meta.title || path.basename(f.rel, '.md'), sigla: (meta.sigla || (f.rel.match(/^02-Asignaturas\/([^/]+)/) || [])[1] || '').toUpperCase(), meta, body }; });
+  return enParalelo(files.filter(f => /^02-Asignaturas\/[^/]+\/recursos\/[^/]+\.md$/i.test(f.rel)).slice(0, 800), 8, async (f) => { const raw = (await leeApunte(f.abs, f.rel, 2 * 1024 * 1024)) || ''; const { meta, body } = parseFrontmatter(String(raw).replace(/\r\n?/g, '\n')); return { path: f.rel, base: path.basename(f.rel, '.md'), title: meta.title || path.basename(f.rel, '.md'), sigla: (meta.sigla || (f.rel.match(/^02-Asignaturas\/([^/]+)/) || [])[1] || '').toUpperCase(), meta, body }; });
 });
 // Visor de PDF (pdfvisor.js): solo PDF dentro del Brain abierto, nunca fuera de él ni en 99-Privado. Devuelve su URL file:// para el visor integrado.
 const pdfAbs = (rel) => {

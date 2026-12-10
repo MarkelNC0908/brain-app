@@ -42,7 +42,7 @@ async function load(auto) {
   root = r.root; notes = r.notes; modoVault = r.modo || 'brain'; $('#pushbtn').style.display = modoVault === 'carpeta' ? 'none' : '';   // publicar apuntes solo existe con estructura de Brain
   byPath = new Map(notes.map(n => [n.path, n]));
   byBase = new Map(); for (const n of notes) { const k = norm(n.base); if (!byBase.has(k)) byBase.set(k, n); }
-  for (const n of notes) n.hay = norm(n.title + '\n' + n.body);
+  for (const n of notes) { n.hay = norm(n.title + '\n' + n.body); n.tnorm = norm(n.title); }   // texto normalizado una vez por carga (la búsqueda lo usaba en cada tecla)
   q.value ? search(q.value) : buildTree();
   loadDash(); loadBB(); loadMsgs(); if (!statusIniciado) { statusIniciado = true; refreshStatus(); }   // primer chequeo del LED aunque no haya llegado ningún evento de sincronización
   if (view !== 'notes') {}   // cualquier otra pantalla (Dashboard, Simulacros, Ajustes…) se queda como está
@@ -163,20 +163,22 @@ function home() {
 
 function search(text) {
   const terms = norm(text).split(/\s+/).filter(Boolean); if (!terms.length) return buildTree();
-  const out = notes.filter(n => terms.every(t => n.hay.includes(t))).map(n => ({ n, s: terms.reduce((a, t) => a + (norm(n.title).includes(t) ? 5 : 0), 0) })).sort((a, b) => b.s - a.s);
+  const out = notes.filter(n => terms.every(t => n.hay.includes(t))).map(n => ({ n, s: terms.reduce((a, t) => a + ((n.tnorm ??= norm(n.title)).includes(t) ? 5 : 0), 0) })).sort((a, b) => b.s - a.s);
   tree.replaceChildren(el('div', 'grp', `${out.length} resultado(s)`));
   for (const { n } of out.slice(0, 80)) {
     const it = el('a', 'it res'); it.dataset.p = n.path; it.append(el('div', null, short(n)));
-    const i = norm(n.body).indexOf(terms[0]); if (i >= 0) it.append(el('span', 'snip', '…' + n.body.slice(Math.max(0, i - 30), i + 90).replace(/\s+/g, ' ') + '…'));
+    const i = (n.bnorm ??= norm(n.body)).indexOf(terms[0]); if (i >= 0) it.append(el('span', 'snip', '…' + n.body.slice(Math.max(0, i - 30), i + 90).replace(/\s+/g, ' ') + '…'));
     it.onclick = () => go(n.path); tree.append(pulsable(it, 'link'));
   }
   markOn();
 }
-q.addEventListener('input', () => search(q.value));
-q.addEventListener('keydown', (e) => { if (e.key === 'Escape') { q.value = ''; buildTree(); q.blur(); } });
+let tBusca = 0; q.addEventListener('input', () => { clearTimeout(tBusca); tBusca = setTimeout(() => search(q.value), q.value ? 120 : 0); });   // sin repintar el lateral en cada tecla
+q.addEventListener('keydown', (e) => { if (e.key === 'Escape') { clearTimeout(tBusca); q.value = ''; buildTree(); q.blur(); } });
 $('#hbtn').onclick = () => { if (q.value) { q.value = ''; buildTree(); } home(); };   // Inicio: pantalla principal con las asignaturas
 $('#back').onclick = () => nav(-1); $('#fwd').onclick = () => nav(1);
-window.brain.onChanged(() => { load(true); refreshStatus(); });
+let ultStatus = 0, tStatus = 0;
+const statusTrasCambio = () => { const falta = 15000 - (Date.now() - ultStatus); clearTimeout(tStatus); if (falta <= 0) { ultStatus = Date.now(); refreshStatus(); } else tStatus = setTimeout(() => { ultStatus = Date.now(); refreshStatus(); }, falta); };
+window.brain.onChanged(() => { load(true); statusTrasCambio(); });
 // Windows y Linux: Ctrl+J (terminal) y Ctrl+R (recargar índice) los atiende la ventana, salvo con el foco en la terminal (allí son teclas del shell)
 if (!/darwin/.test((window.brain && window.brain.platform) || 'darwin')) document.addEventListener('keydown', (e) => {
   if (!e.ctrlKey || e.shiftKey || e.altKey || e.metaKey || (e.target && e.target.closest && e.target.closest('.xterm'))) return;

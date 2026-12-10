@@ -171,7 +171,7 @@ function paleta() {
     items.push({ k: '🔎', t: `Preguntar a mis apuntes: «${v}»`, f: () => preguntaRapida(v) });
     try { for (const d of RESP.definiciones(notes, '', v, 3)) items.push({ k: 'Definición', t: d.term, s: `${d.sigla} · ${d.def.slice(0, 70)}…`, f: () => preguntaRapida(d.term) }); } catch {}
     const ts = nv.split(/\s+/).filter(Boolean);
-    for (const n of notes.filter(n => ts.every(t => n.hay.includes(t))).map(n => ({ n, s: ts.reduce((a, t) => a + (norm(n.title).includes(t) ? 5 : 0), 0) })).sort((a, b) => b.s - a.s).slice(0, 7)) items.push({ k: 'Apunte', t: short(n.n), s: NOMBRES[sigOf(n.n)] || sigOf(n.n), f: () => go(n.n.path) });
+    for (const n of notes.filter(n => ts.every(t => n.hay.includes(t))).map(n => ({ n, s: ts.reduce((a, t) => a + ((n.tnorm ??= norm(n.title)).includes(t) ? 5 : 0), 0) })).sort((a, b) => b.s - a.s).slice(0, 7)) items.push({ k: 'Apunte', t: short(n.n), s: NOMBRES[sigOf(n.n)] || sigOf(n.n), f: () => go(n.n.path) });
     try { for (const i of ntItems().filter(i => norm(i.titulo).includes(nv)).slice(0, 4)) items.push({ k: 'Nota', t: i.titulo, s: `${i.sigla}${i.notaTexto ? ' · ' + i.notaTexto : ''}`, f: () => showNotas() }); } catch {}
     if (enlaces && enlaces.lista) for (const e of enlaces.lista.filter(e => norm(e.nombre + ' ' + e.url).includes(nv)).slice(0, 3)) items.push({ k: 'Enlace', t: e.nombre, s: e.url, f: () => window.brain.external(e.url) });
     for (const [t, f] of PANTALLAS.filter(([t]) => norm(t).includes(nv)).slice(0, 3)) items.push({ k: 'Ir a', t, f });

@@ -80,11 +80,14 @@ function apLee() { try { return JSON.parse(localStorage.getItem(apK()) || localS
 function apGuarda(cambios) { apTema = apNormaliza(Object.assign({}, apTema, cambios)); try { localStorage.setItem(apK(), JSON.stringify(apTema)); } catch {} return apAplica(); }
 const apHayFondos = () => !!(window.brain && window.brain.fondosLista && window.brain.fondoDatos);
 
+// Ventana en segundo plano u oculta: se para la animación continua del fondo (no se ve y gastaba CPU/GPU en cada fotograma)
+function apPausa() { const b = document.body; if (b) b.classList.toggle('ap-pausa', b.classList.contains('ap-anim-viva') && (document.hidden || !document.hasFocus())); }   // solo con fondo animado: el tema Clásico no lleva ninguna clase ap-
 async function apAplica(t = apTema) {
   const r = document.documentElement, b = document.body; if (!b) return; const { vars, clases } = apVars(t);
   for (const [k, v] of Object.entries(vars)) { if (v === '') r.style.removeProperty(k); else r.style.setProperty(k, v); }
   for (const c of [...b.classList]) if (c.startsWith('ap-')) b.classList.remove(c);
   if (clases.length) b.classList.add(...clases);
+  apPausa();
   let f = document.getElementById('fondo'); if (!f) { f = document.createElement('div'); f.id = 'fondo'; f.setAttribute('aria-hidden', 'true'); f.append(document.createElement('i')); b.prepend(f); }
   const capa = f.firstChild;
   if (t.fondo.startsWith('img:')) {
@@ -191,6 +194,7 @@ function apRango(w, txt, k, min, max, step, ud, sinValor) {
 
 if (typeof document !== 'undefined') {
   apTema = apNormaliza(apLee()); apAplica();
+  window.addEventListener('blur', apPausa); window.addEventListener('focus', apPausa); document.addEventListener('visibilitychange', apPausa);
   // al elegir o cambiar de perfil (perfiles-ui.js llama a cargaP) se carga el tema y los colores de ese perfil
   if (typeof cargaP === 'function') { const orig = cargaP; cargaP = function (id) { orig.apply(this, arguments); apTema = apNormaliza(apLee()); apAplica(); if (typeof asigAplica === 'function') { asigAplica(); asigRepinta(); } if (typeof pintaApariencia === 'function' && typeof view !== 'undefined' && view === 'ajustes') pintaApariencia(); }; }
 }
