@@ -12,13 +12,15 @@ const SC = require('./sesion-campus');
 
 const TIPOS = { blackboard: 'Blackboard', moodle: 'Moodle', canvas: 'Canvas', ical: 'Calendario iCal' };
 const VENTANA_DIAS = 45;
+const MAX_AUTO = 200 * 1048576;   // la ingesta automática no baja nada de más de 200 MB (ni vídeos de tamaño desconocido)
+const PLAZO_API = 30000;   // tiempo máximo de cada petición al campus (las descargas, que llevan su propia señal, no lo tienen)
 
 function crear(ad) {
   // ---------------- AVISOS (novedades) ----------------
   let cfg = null, st = vacio(), running = null, loginWin = null, gen = 0;   // gen: sube con cada init(); lo que empezó con otro perfil se descarta
   function vacio() { return { seen: [], novedades: [], lastCheck: null, status: 'nunca', msg: 'Sin revisar todavía', baseline: false }; }
   const save = () => { try { if (cfg) fs.writeFileSync(cfg.stateFile, JSON.stringify(st)); } catch {} };
-  const api = (c) => ({ campus: c.campus, fetch: (u, o) => { const url = /^https?:/i.test(u) ? u : c.campus + u; return c.partition ? session.fromPartition(c.partition).fetch(url, { credentials: 'include', redirect: 'follow', ...o }) : fetch(url, o); } });
+  const api = (c) => ({ campus: c.campus, fetch: (u, o = {}) => { const url = /^https?:/i.test(u) ? u : c.campus + u, op = { ...o, signal: o.signal || AbortSignal.timeout(PLAZO_API) }; return c.partition ? session.fromPartition(c.partition).fetch(url, { credentials: 'include', redirect: 'follow', ...op }) : fetch(url, op); } });
   const state = () => ({ status: st.status, msg: st.msg, lastCheck: st.lastCheck, novedades: st.novedades, sinVer: st.novedades.filter(n => !n.visto).length });
   const notificar = (t, b, click) => { try { if (!Notification.isSupported()) return; const n = new Notification({ title: t, body: b }); if (click) n.on('click', click); n.show(); } catch {} };
 
@@ -73,7 +75,10 @@ function crear(ad) {
 
   // ---------------- INGESTA (ficheros, notas y plazos) ----------------
   let ctx = null, hechos = new Set(), ultimo = null, abortar = null, onProg = null, genI = 0, ocupado = null;   // ocupado: 'manual' o 'auto' (no se cruzan)
-  const saveH = () => { try { if (ctx) fs.writeFileSync(ctx.ingestaFile, JSON.stringify({ hechos: [...hechos].slice(-1500) })); } catch {} };
+  // Ingesta automática: cursos ya leídos alguna vez (la primera pasada de un curso solo toma lo que hay como punto de partida, no baja nada)
+  // y ficheros que vio entonces o después. Aparte de «hechos»: lo que la automática no baja sigue saliendo en la revisión manual.
+  let autoCursos = new Set(), autoVistos = new Set();
+  const saveH = () => { try { if (ctx) fs.writeFileSync(ctx.ingestaFile, JSON.stringify({ hechos: [...hechos].slice(-1500), autoCursos: [...autoCursos], autoVistos: [...autoVistos].slice(-5000) })); } catch {} };
   // Pantalla «Notas» con campus que no son Blackboard (Moodle, Canvas): mismo formato y misma caché (notasFile, fuera del Brain) que bbingest.
   // Solo lectura. La primera lectura es el punto de partida: no avisa de notas «nuevas».
   let notasCache = null, leyendoNotas = null;
@@ -89,7 +94,7 @@ function crear(ad) {
     if (!ad.configurado(ctx)) return { ok: false, msg: 'Añade la URL de tu campus en el perfil' };
     if (leyendoNotas) return leyendoNotas;
     const c0 = ctx, g = genI;
-    leyendoNotas = (async () => {
+    const p = (async () => {
       notasEstado(); const a = api(c0), asig = asignaturas(vault), out = [], avisosN = [];
       try {
         const cursos = (await ad.cursos(c0, a)).map(c => ({ ...c, sigla: siglaDeCurso(c.nombre, asig) })).filter(c => c.sigla);
@@ -104,8 +109,8 @@ function crear(ad) {
         try { fs.writeFileSync(c0.notasFile, JSON.stringify(notasCache)); } catch {}
         return { ok: true, avisos: avisosN, cambios: cambiosN, ...notasEstado() };
       } catch (e) { return e instanceof NeedLogin ? { ok: false, login: true } : { ok: false, msg: String(e.message || e) }; }
-    })().finally(() => { leyendoNotas = null; });
-    return leyendoNotas;
+    })().finally(() => { if (leyendoNotas === p) leyendoNotas = null; });
+    leyendoNotas = p; return p;
   }
   // Lee el campus y prepara la lista de ficheros y cambios (no toca «ultimo»: la usan la revisión manual y la automática)
   async function leer(vault, hoy) {
@@ -123,9 +128,9 @@ function crear(ad) {
       if (ad.ficheros) {
         const desde = new Date(Date.now() - VENTANA_DIAS * 864e5).toISOString(), propias = {};
         for (const f of await ad.ficheros(c0, a, cursos, desde)) {
-          if (hechos.has(f.id)) continue;
+          if (hechos.has(f.id) || (f.idAntiguo && hechos.has(f.idAntiguo))) continue;   // idAntiguo: id con el que se guardó en versiones anteriores
           const cache = propias[f.sigla] ||= { brain: M.textoBrain(vault, f.sigla), entrada: (() => { try { return fs.readdirSync(L.dirEntrada(vault, f.sigla)).map(M.norm); } catch { return []; } })() };
-          const n = M.norm(f.nombre); ficheros.push({ ...f, video: f.video || M.esVideo(f.nombre), enEntrada: cache.entrada.includes(n), ingestado: cache.brain.includes(n) || (!!f.url && f.tipo === 'enlace' && cache.brain.includes(M.norm(f.url))) });
+          const n = M.norm(f.nombre); ficheros.push({ ...f, video: f.video || M.esVideo(f.nombre), enEntrada: cache.entrada.includes(n), ingestado: M.yaEnBrain(cache.brain, f.nombre) || (!!f.url && f.tipo === 'enlace' && cache.brain.includes(M.norm(f.url))) });
         }
         ficheros.sort((x, y) => (x.creado < y.creado ? 1 : -1));
       }
@@ -135,25 +140,26 @@ function crear(ad) {
         for (const p of await ad.plazos(c0, a, cursos, asig)) {
           if (!p.sigla || !p.fecha || p.fecha < hoy) continue; const S = p.sigla.toUpperCase();
           const fila = { nombre: p.titulo, fecha: p.fecha.split('-').reverse().join('/') };
-          if (M.casar(fila, items.filter(i => i.sigla === S)) || cambios.some(c => c.sigla === p.sigla && M.jaccard(c.titulo, p.titulo) >= 0.6)) continue;
+          if (M.casar(fila, items.filter(i => i.sigla === S)) || cambios.some(c => c.sigla === p.sigla && M.parecido(c.titulo, p.titulo))) continue;
           cambios.push({ tipo: 'crear', sigla: p.sigla, titulo: p.titulo, col: 'todo', nota: '', card: { sigla: S, titulo: p.titulo, fecha: p.fecha, fuente: 'campus' }, bb: p.titulo, plazo: true });
         }
       }
       cambios.forEach((x, i) => { x.id = 'c' + i; });
       if (g !== genI || c0 !== ctx) return { ok: false, msg: 'Se cambió de perfil durante la revisión' };
-      return { ok: true, ficheros, cambios, avisos: avisosTxt, sinCasar };
+      return { ok: true, ficheros, cambios, avisos: avisosTxt, sinCasar, cursosIds: cursos.map(c => String(c.courseId)) };
     } catch (e) { return e instanceof NeedLogin ? { ok: false, login: true } : { ok: false, msg: String(e.message || e) }; }
   }
-  async function aplicarSel(vault, hoy, lista, idsF, idsC, descartar) {
-    const res = { descargados: [], errores: [], cambios: [], descartados: 0, enlaces: 0 }, a = api(ctx);
+  async function aplicarSel(vault, hoy, lista, idsF, idsC, descartar, opt = {}) {
+    const res = { descargados: [], errores: [], cambios: [], descartados: 0, enlaces: 0 }, a = api(ctx), g = genI, cambio = () => ({ ok: false, msg: 'Se cambió de perfil durante la ingesta' });
     abortar = new AbortController();
     const sel = lista.ficheros.filter(f => idsF.includes(f.id)), bajar = sel.filter(f => f.tipo !== 'enlace'); let k = 0;
     for (const f of bajar) {
       k++;
       try {
         const d = await ad.descargar(ctx, a, f, abortar.signal);   // { resp, nombre }: se guarda por trozos, con progreso y cancelación
-        res.descargados.push(await M.guardarStream(vault, f.sigla, d.nombre || f.nombre, d.resp, { ruta: f.ruta, signal: abortar.signal, onProgress: (h, t) => onProg && onProg({ nombre: f.nombre, hecho: h, total: t, idx: k, n: bajar.length }) })); hechos.add(f.id);
-      } catch (e) { if (e instanceof NeedLogin) return { ok: false, login: true }; res.errores.push(`${f.nombre}: ${abortar.signal.aborted ? 'cancelada' : e.message}`); if (abortar.signal.aborted) break; }
+        res.descargados.push(await M.guardarStream(vault, f.sigla, d.nombre || f.nombre, d.resp, { ruta: f.ruta, signal: abortar.signal, max: opt.max, onProgress: (h, t) => onProg && onProg({ nombre: f.nombre, hecho: h, total: t, idx: k, n: bajar.length }) })); hechos.add(f.id);
+      } catch (e) { if (g !== genI) return cambio(); if (e instanceof NeedLogin) return { ok: false, login: true }; res.errores.push(`${f.nombre}: ${abortar.signal.aborted ? 'cancelada' : e.message}`); if (abortar.signal.aborted) break; }
+      if (g !== genI) return cambio();
     }
     const porAsig = {}; for (const f of sel.filter(f => f.tipo === 'enlace')) (porAsig[f.sigla] ||= []).push(f);
     for (const [sg, lst] of Object.entries(porAsig)) { try { res.enlaces += M.guardarEnlaces(vault, sg, lst).n; lst.forEach(f => hechos.add(f.id)); } catch (e) { res.errores.push(`enlaces de ${sg}: ${e.message}`); } }
@@ -165,13 +171,16 @@ function crear(ad) {
     saveH(); res.ok = true; return res;
   }
   const ingesta = {
-    init(c) { genI++; if (abortar) try { abortar.abort(); } catch {} ctx = c; hechos = new Set(); ultimo = null; notasCache = null; try { hechos = new Set(JSON.parse(fs.readFileSync(c.ingestaFile, 'utf8')).hechos || []); } catch {} },
+    init(c) {
+      genI++; if (abortar) try { abortar.abort(); } catch {} ctx = c; hechos = new Set(); autoCursos = new Set(); autoVistos = new Set(); ultimo = null; notasCache = null; leyendoNotas = null; ocupado = null;
+      try { const j = JSON.parse(fs.readFileSync(c.ingestaFile, 'utf8')); hechos = new Set(j.hechos || []); autoCursos = new Set(j.autoCursos || []); autoVistos = new Set(j.autoVistos || []); } catch {}
+    },
     ...(ad.notas && ad.cursos ? { notasEstado, notasLeer } : {}),
     async escanear(vault, hoy) {
       if (ocupado) return { ok: false, msg: 'La ingesta automática está trabajando: vuelve a intentarlo en un momento' };
-      ultimo = null; ocupado = 'manual';
+      ultimo = null; ocupado = 'manual'; const g = genI;
       try { const r = await leer(vault, hoy); if (r.ok) ultimo = { ficheros: r.ficheros, cambios: r.cambios, sinCasar: r.sinCasar }; return r.ok ? { ...r, sinCasar: L.esBrain(vault) ? [] : r.sinCasar } : r; }
-      finally { ocupado = null; }
+      finally { if (g === genI) ocupado = null; }
     },
     // Crea en una carpeta de apuntes (no en un Brain) una subcarpeta por cada curso elegido de la última revisión. Nunca borra ni sobrescribe.
     crearCarpetas(vault, ids) {
@@ -189,22 +198,26 @@ function crear(ad) {
     async aplicar(vault, hoy, idsF, idsC, descartar) {
       if (!ultimo) return { ok: false, msg: 'Primero hay que escanear' };
       if (ocupado) return { ok: false, msg: 'La ingesta automática está trabajando: vuelve a intentarlo en un momento' };
-      ocupado = 'manual'; try { return await aplicarSel(vault, hoy, ultimo, idsF, idsC, descartar); } finally { ocupado = null; }
+      ocupado = 'manual'; const g = genI; try { return await aplicarSel(vault, hoy, ultimo, idsF, idsC, descartar); } finally { if (g === genI) ocupado = null; }
     },
     // Ingesta automática (opción de Ajustes): lee el campus y aplica lo mismo que viene marcado por defecto en el panel —ficheros que aún
-    // no tienes (sin vídeos grandes o de tamaño desconocido), enlaces de vídeo nuevos y cambios de entregas y notas— salvo las entregas con
-    // el plazo ya vencido, que siguen esperando a que las marques. No borra ni sobrescribe nada. Si hay una ingesta manual en curso, no hace nada.
+    // no tienes, enlaces de vídeo nuevos y cambios de entregas y notas— salvo las entregas con el plazo ya vencido, que siguen esperando a
+    // que las marques. Nada de más de 200 MB (se corta la descarga si el campus no dio el tamaño) ni vídeos de tamaño desconocido.
+    // La primera pasada de cada curso no baja ficheros: lo que ya hay es el punto de partida (Moodle no da fechas y bajaría el curso entero);
+    // sigue disponible en la revisión manual. No borra ni sobrescribe nada. Si hay una ingesta manual en curso, no hace nada.
     async auto(vault, hoy) {
       if (ocupado) return { ok: false, ocupado: true };
-      ocupado = 'auto';
+      ocupado = 'auto'; const g = genI;
       try {
         const r = await leer(vault, hoy); if (!r.ok) return r;
-        const f = r.ficheros.filter(x => (x.tipo === 'enlace' ? !x.ingestado : !x.enEntrada && !x.ingestado && !(x.video && (!x.size || x.size > 100 * 1048576))));
+        const curso = (x) => String(x.courseId || x.sigla || ''), nuevos = new Set([...(r.cursosIds || []), ...r.ficheros.map(curso)].filter(k => k && !autoCursos.has(k)));
+        const f = r.ficheros.filter(x => !nuevos.has(curso(x)) && !autoVistos.has(x.id) && (x.tipo === 'enlace' ? !x.ingestado : !x.enEntrada && !x.ingestado && !(x.size > MAX_AUTO) && !(x.video && !x.size)));
         const c = r.cambios.filter(x => !x.vencida);
-        if (!f.length && !c.length) return { ok: true, descargados: [], cambios: [], enlaces: 0, errores: [], sinCasar: r.sinCasar.length };
-        const res = await aplicarSel(vault, hoy, r, f.map(x => x.id), c.map(x => x.id), []);
-        return { ...res, sinCasar: r.sinCasar.length };
-      } finally { ocupado = null; }
+        nuevos.forEach(k => autoCursos.add(k)); r.ficheros.forEach(x => autoVistos.add(x.id));   // lo que no se baja ahora queda para la revisión manual
+        if (!f.length && !c.length) { saveH(); return { ok: true, descargados: [], cambios: [], enlaces: 0, errores: [], sinCasar: r.sinCasar.length, puntoDePartida: nuevos.size }; }
+        const res = await aplicarSel(vault, hoy, r, f.map(x => x.id), c.map(x => x.id), [], { max: MAX_AUTO });
+        return { ...res, sinCasar: r.sinCasar.length, puntoDePartida: nuevos.size };
+      } finally { if (g === genI) ocupado = null; }
     },
   };
   return { avisos, ingesta };

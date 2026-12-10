@@ -11,6 +11,7 @@ const asistenteMod = require('./asistente');   // chat con un modelo local de Ol
 const mensajesMod = require('./mensajes');   // mensajes privados de Blackboard (solo lectura)   // elige el conector según el campus del perfil
 let cur = campusMod.para('blackboard');   // { avisos, ingesta } del perfil activo
 const profiles = require('./profiles');
+const { escribeJSON } = require('./jsonseguro');
 const cursosMod = require('./cursos');
 const { execFile } = require('child_process');
 const path = require('path');
@@ -20,6 +21,11 @@ try { const base = app.getPath('appData'), viejo = path.join(base, 'Brain U-tad'
 // Modo prueba de arranque (npm run humo): usa una carpeta de datos temporal y un Brain de ejemplo, recorre las pantallas y sale con 0 si no hay errores
 const HUMO = process.argv.includes('--humo');
 if (HUMO && process.env.BRAIN_HUMO_DATOS) app.setPath('userData', process.env.BRAIN_HUMO_DATOS);
+// Una sola instancia: dos copias abiertas pisaban perfiles, ajustes y git a la vez. El bloqueo va por carpeta de datos (userData), así que
+// la prueba de arranque, con su carpeta temporal, no choca con la app abierta. La segunda copia se cierra y trae al frente la primera.
+const UNICA = app.requestSingleInstanceLock();
+if (!UNICA) app.quit();
+else app.on('second-instance', () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
 
 // Carpetas que NUNCA se leen (CLAUDE.md: 99-Privado fuera de la IA; _entrada sin procesar)
 const EXCLUIDAS = new Set(['99-privado', '_entrada', '.git', '.obsidian', '.claude', 'node_modules', 'templates']);
@@ -37,19 +43,12 @@ let win, vault = null, watcher = null, profile = null, timers = [], pinFallos = 
 let pty = null; try { pty = require('node-pty'); } catch (e) { console.error('node-pty no disponible', e.message); }
 let term = null;
 
-function parseFrontmatter(txt) {
-  const m = txt.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
-  if (!m) return { meta: {}, body: txt };
-  const meta = {};
-  for (const l of m[1].split(/\r?\n/)) {
-    const kv = l.match(/^([\w-]+):\s*(.*)$/);
-    if (kv) meta[kv[1]] = kv[2].replace(/^["']|["']$/g, '');
-  }
-  return { meta, body: txt.slice(m[0].length) };
-}
+const parseFrontmatter = L.parseFrontmatter;   // sin BOM y sin comentarios « # …» (ver layout.js)
 
+// Una carpeta que no se puede leer (permisos, iCloud sin descargar…) se salta y se anota: antes dejaba la app sin ningún apunte
 function walk(dir, rel, out) {
-  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+  let ents; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (err) { if (rel) { diag.aviso('apuntes', `no se pudo leer la carpeta ${rel}: ${err.code || err.message}`); return; } throw err; }
+  for (const e of ents) {
     if (e.name.startsWith('.') || EXCLUIDAS.has(e.name.toLowerCase()) || e.isSymbolicLink()) continue;   // los enlaces simbólicos no se siguen: podrían llevar a 99-Privado o fuera del Brain
     const abs = path.join(dir, e.name), r = rel ? rel + '/' + e.name : e.name;
     if (e.isDirectory()) walk(abs, r, out);
@@ -76,10 +75,13 @@ function buildIndex() {
   }
   const files = [];
   walk(path.join(vault, '02-Asignaturas'), '02-Asignaturas', files);
-  return files.filter(f => /^02-Asignaturas\/[^/]+\/apuntes\/.+\.md$/i.test(f.rel)).map(f => {
-    const n = mk(f.rel, fs.readFileSync(f.abs, 'utf8'), '', f.abs, false);
-    n.sigla = (n.meta.sigla || (f.rel.match(/^02-Asignaturas\/([^/]+)/) || [])[1] || '').toUpperCase(); return n;
-  });
+  const out = [];
+  for (const f of files.filter(f => /^02-Asignaturas\/[^/]+\/apuntes\/.+\.md$/i.test(f.rel))) {
+    let raw; try { raw = fs.readFileSync(f.abs, 'utf8'); } catch (err) { diag.aviso('apuntes', `no se pudo leer ${f.rel}: ${err.code || err.message}`); continue; }   // un apunte ilegible se salta
+    const n = mk(f.rel, raw, '', f.abs, false);
+    n.sigla = (n.meta.sigla || (f.rel.match(/^02-Asignaturas\/([^/]+)/) || [])[1] || '').toUpperCase(); out.push(n);
+  }
+  return out;
 }
 
 // Carpeta libre: los PDF, Word y PowerPoint aportan su texto (extraído en local y guardado en caché) a la búsqueda y a «Preguntar». Presupuesto de tiempo para no retrasar el arranque: lo que falte se hace en la siguiente carga.
@@ -96,16 +98,28 @@ async function buildIndexAsync() {
   return idx;
 }
 
+// En Linux fs.watch recursivo pone un vigilante por subcarpeta (recorría .git entero y agotaba inotify): ahí solo se vigilan 01-Curso y 02-Asignaturas
+// (en una carpeta de apuntes, cada subcarpeta de primer nivel que no empiece por «.»)
+const carpetasVigiladas = (v, plat = process.platform) => {
+  if (plat !== 'linux') return [{ dir: v, pre: '' }];
+  if (L.esBrain(v)) return ['01-Curso', '02-Asignaturas'].filter(n => fs.existsSync(path.join(v, n))).map(n => ({ dir: path.join(v, n), pre: n + '/' }));
+  let l = []; try { l = fs.readdirSync(v, { withFileTypes: true }).filter(e => e.isDirectory() && !e.isSymbolicLink() && !e.name.startsWith('.') && !EXCLUIDAS.has(e.name.toLowerCase())).map(e => ({ dir: path.join(v, e.name), pre: e.name + '/' })); } catch {}
+  return [{ dir: v, pre: '', plano: true }, ...l];
+};
 function watch() {
-  if (watcher) watcher.close();
-  let t;
-  try {
-    watcher = fs.watch(vault, { recursive: true }, (_e, name) => {
-      if (!name || /(^|[\\/])(\.|99-Privado([\\/]|$)|_entrada([\\/]|$))/i.test(String(name))) return;   // en Windows los nombres llegan con «\»
-      clearTimeout(t); t = setTimeout(() => envia('vault:changed'), 400);
-    });
-    watcher.on('error', (err) => { logError('vigilante', err); try { watcher.close(); } catch {} watcher = null; });   // carpeta borrada o desconectada: deja de vigilar sin tumbar nada
-  } catch {}
+  if (watcher) { try { watcher.close(); } catch {} watcher = null; }
+  let t; const ws = [];
+  const avisa = (pre) => (_e, name) => {
+    if (!name || /(^|[\\/])(\.|99-Privado([\\/]|$)|_entrada([\\/]|$))/i.test(pre + String(name))) return;   // en Windows los nombres llegan con «\»
+    clearTimeout(t); t = setTimeout(() => envia('vault:changed'), 400);
+  };
+  for (const c of carpetasVigiladas(vault)) {
+    try {
+      const w = fs.watch(c.dir, { recursive: !c.plano }, avisa(c.pre)); ws.push(w);
+      w.on('error', (err) => { logError('vigilante', err); try { w.close(); } catch {} });   // carpeta borrada o desconectada: deja de vigilar sin tumbar nada
+    } catch {}
+  }
+  watcher = { close: () => ws.forEach(w => { try { w.close(); } catch {} }) };
 }
 
 function setVault(p) { vault = p; watch(); }
@@ -189,6 +203,9 @@ ipcMain.handle('dash:move', (e, card, col, nota) => {
 const hoyISO = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const abrirAvisos = () => { if (!win || win.isDestroyed()) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); win.webContents.send('ui:avisos'); };
 const avisosFile = () => profiles.datos(profile).avisos;
+// Las notificaciones se guardan hasta que se cierran o se pulsan: si el recolector se las llevaba, el clic ya no abría la app
+const notifVivas = new Set();
+const notifica = (o, alPulsar) => { const n = new Notification(o); notifVivas.add(n); const suelta = () => notifVivas.delete(n); n.on('close', suelta); n.on('click', () => { suelta(); if (alPulsar) alPulsar(); }); n.show(); setTimeout(suelta, 24 * 3600 * 1000).unref?.(); return n; };
 function avisarEntregas() {
   if (!vault || !profile || !Notification.isSupported()) return;
   let hechos = []; try { hechos = JSON.parse(fs.readFileSync(avisosFile(), 'utf8')); } catch {}
@@ -202,9 +219,9 @@ function avisarEntregas() {
       if (set.has(key)) continue; set.add(key); nuevos.push({ i, dias });
     }
   } catch { return; }
-  nuevos.slice(0, 4).forEach(({ i, dias }) => { const n = new Notification({ title: `${i.sigla} · ${i.titulo}`, body: dias === 0 ? `Vence HOY (${i.fecha})` : dias === 1 ? `Vence mañana (${i.fecha})` : `Vence en ${dias} días (${i.fecha})` }); n.on('click', abrirAvisos); n.show(); });
-  if (nuevos.length > 4) { const n = new Notification({ title: 'Entregas cercanas', body: `${nuevos.length - 4} más en el dashboard` }); n.on('click', abrirAvisos); n.show(); }
-  try { fs.writeFileSync(avisosFile(), JSON.stringify([...set].slice(-300))); } catch {}
+  nuevos.slice(0, 4).forEach(({ i, dias }) => notifica({ title: `${i.sigla} · ${i.titulo}`, body: dias === 0 ? `Vence HOY (${i.fecha})` : dias === 1 ? `Vence mañana (${i.fecha})` : `Vence en ${dias} días (${i.fecha})` }, abrirAvisos));
+  if (nuevos.length > 4) notifica({ title: 'Entregas cercanas', body: `${nuevos.length - 4} más en el dashboard` }, abrirAvisos);
+  try { escribeJSON(avisosFile(), [...set].slice(-300)); } catch {}
 }
 const revisarBB = (silencioso) => cur.avisos.check({ onClick: abrirAvisos, silencioso }).then(r => { if (win && !win.isDestroyed()) win.webContents.send('bb:changed'); return r; });
 const abrirMensajes = () => { if (!win || win.isDestroyed()) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); win.webContents.send('ui:mensajes'); };
@@ -233,7 +250,7 @@ ipcMain.handle('enl:guardar', (e, lista) => {
     if (u.protocol !== 'https:') return { ok: false, msg: 'Solo se admiten enlaces https://' };
     out.push({ nombre: String((x && x.nombre) || '').trim().slice(0, 80) || u.hostname, url: u.href.slice(0, 600) });
   }
-  try { fs.writeFileSync(enlacesFile(), JSON.stringify(out, null, 1)); } catch (err) { return { ok: false, msg: 'No se pudo guardar: ' + String(err.message || err) }; }
+  try { escribeJSON(enlacesFile(), out, { espacios: 1 }); } catch (err) { return { ok: false, msg: 'No se pudo guardar: ' + String(err.message || err) }; }
   return { ok: true, lista: out };
 });
 ipcMain.handle('ia:tarea', (e, d) => (fromWin(e) && d && typeof d === 'object' ? asistenteMod.tarea({ tipo: String(d.tipo || ''), texto: String(d.texto || ''), proveedor: d.proveedor === 'gemini' ? 'gemini' : 'ollama', modelo: String(d.modelo || '') }) : { ok: false, msg: 'No permitido' }));
@@ -274,9 +291,9 @@ ipcMain.handle('ics:anadir', async (e, forzar) => {
     const ya = new Set(forzar ? [] : (todo[vault] || [])), d = new Date(), hoy = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     const { texto, n, uids } = construyeIcs(dashboard.build(vault, hoy).items || [], hoy, ya);
     if (!n) return { ok: true, n: 0 };
-    const f = path.join(fs.mkdtempSync(path.join(app.getPath('temp'), 'brain-ics-')), `Brain-nuevas-${hoy}.ics`); fs.writeFileSync(f, texto, { encoding: 'utf8', flag: 'wx' });   // carpeta temporal propia: en Linux /tmp es compartida
+    const f = path.join(fs.mkdtempSync(path.join(app.getPath('temp'), 'brain-ics-')), `Brain-nuevas-${hoy}.ics`);   // la carpeta se borra al arrancar la app (limpiaTemporales) fs.writeFileSync(f, texto, { encoding: 'utf8', flag: 'wx' });   // carpeta temporal propia: en Linux /tmp es compartida
     const err = await shell.openPath(f); if (err) return { ok: false, msg: err };
-    todo[vault] = [...new Set([...(todo[vault] || []), ...uids])].slice(-2000); fs.writeFileSync(icsEnviadosF(), JSON.stringify(todo)); return { ok: true, n };
+    todo[vault] = [...new Set([...(todo[vault] || []), ...uids])].slice(-2000); escribeJSON(icsEnviadosF(), todo); return { ok: true, n };
   } catch (err) { return { ok: false, msg: String(err.message || err) }; }
 });
 // Guardar una respuesta/resumen de la IA como apunte nuevo (la app pide confirmación antes; ver guardar-apunte.js)
@@ -292,10 +309,11 @@ ipcMain.handle('nota:guardar', (e, d) => {
 const diag = require('./diagnostico'), logFile = () => path.join(app.getPath('userData'), 'brain.log');
 const logError = (tag, e) => diag.logLinea(logFile(), 'error', tag, (e && e.stack) || e);
 diag.fijaRegistro(logFile);   // los módulos (inicio de sesión, campus…) escriben en el mismo registro
-app.whenReady().then(() => diag.info('app', `arranca Brain ${app.getVersion()} · ${process.platform} ${process.arch} (${os_release()}) · Electron ${process.versions.electron} · idioma ${app.getLocale()}${app.isPackaged ? '' : ' · sin empaquetar'}`));
+app.whenReady().then(() => UNICA && diag.info('app', `arranca Brain ${app.getVersion()} · ${process.platform} ${process.arch} (${os_release()}) · Electron ${process.versions.electron} · idioma ${app.getLocale()}${app.isPackaged ? '' : ' · sin empaquetar'}`));
 process.on('uncaughtException', (e) => logError('main', e));
 process.on('unhandledRejection', (e) => logError('promesa', e));
 let erroresVentana = 0;
+setInterval(() => { erroresVentana = 0; eventosVentana = 0; }, 60 * 60 * 1000).unref?.();   // los topes son por hora: antes, pasados 60 errores no se anotaba nada más hasta cerrar la app
 ipcMain.on('log:error', (e, msg) => { if (fromWin(e) && erroresVentana++ < 60) diag.logLinea(logFile(), 'error', 'ventana', String(msg || '').slice(0, 1500)); });
 // Pasos que apunta la ventana (p. ej. «pulsado Iniciar sesión»); con tope para que un bucle no llene el disco
 let eventosVentana = 0;
@@ -329,7 +347,7 @@ ipcMain.handle('ajustes:set', (e, patch) => {
   if (!fromWin(e) || !profile || !patch || typeof patch !== 'object') return { ok: false }; const a = leeAjustes();
   for (const [k, t] of Object.entries(AJUSTES_OK)) if (typeof patch[k] === t) a[k] = patch[k];
   if (TEMAS[patch.tema]) a.tema = patch.tema;
-  try { fs.writeFileSync(profiles.datos(profile).ajustes, JSON.stringify(a)); } catch (err) { return { ok: false, msg: String(err.message || err) }; }
+  try { escribeJSON(profiles.datos(profile).ajustes, a); } catch (err) { return { ok: false, msg: String(err.message || err) }; }
   aplicaTema(); return { ok: true, ...a, atajoOk: aplicaAtajo() };
 });
 // Fichas de recursos/ (.md): el visor de PDF busca en ellas la ruta del PDF y Simulacros los bancos de test. No entran en el índice de apuntes.
@@ -380,8 +398,10 @@ ipcMain.handle('fondos:importar', (e, l) => (fromWin(e) ? fondosMod.importar(fon
 // Aviso de notas nuevas: relee las notas de Blackboard cada 3 h (y a los 2 min de abrir) y avisa de las que son nuevas o han cambiado
 async function revisarNotas() {
   if (!vault || !profile || !cur.ingesta.notasLeer || !leeAjustes().avisoNotas) return;
-  const r = await cur.ingesta.notasLeer(vault).catch(() => null); if (!r || !r.ok || !r.cambios || !r.cambios.length) return;
-  try { if (Notification.isSupported()) { const n = new Notification({ title: r.cambios.length > 1 ? `${r.cambios.length} notas nuevas en ${campusMod.TIPOS[profiles.tipoDe(profile)] || 'el campus'}` : `Nota nueva en ${campusMod.TIPOS[profiles.tipoDe(profile)] || 'el campus'}`, body: r.cambios.slice(0, 3).map(c => `${String(c.sigla).toUpperCase()}: ${c.nombre} → ${c.notaTexto}${c.antes ? ' (antes ' + c.antes + ')' : ''}`).join('\n') }); n.on('click', () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); win.webContents.send('ui:notas'); } }); n.show(); } } catch {}
+  const p0 = profile, r = await cur.ingesta.notasLeer(vault).catch(() => null);
+  if (profile !== p0) return;   // se cambió de perfil mientras se leía: no se avisa con las notas del anterior
+  if (!r || !r.ok || !r.cambios || !r.cambios.length) return;
+  try { if (Notification.isSupported()) notifica({ title: r.cambios.length > 1 ? `${r.cambios.length} notas nuevas en ${campusMod.TIPOS[profiles.tipoDe(profile)] || 'el campus'}` : `Nota nueva en ${campusMod.TIPOS[profiles.tipoDe(profile)] || 'el campus'}`, body: r.cambios.slice(0, 3).map(c => `${String(c.sigla).toUpperCase()}: ${c.nombre} → ${c.notaTexto}${c.antes ? ' (antes ' + c.antes + ')' : ''}`).join('\n') }, () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); win.webContents.send('ui:notas'); } }); } catch {}
   if (win && !win.isDestroyed()) win.webContents.send('notas:cambio');
 }
 // Ingesta automática (Ajustes › Avisos, desactivada por defecto; Moodle, Canvas e iCal): a los 5 min de abrir el perfil, cada 3 h y al cerrar
@@ -395,7 +415,7 @@ async function ingestaAuto(motivo) {
   const nF = r.descargados.length, nC = r.cambios.length, nE = r.enlaces || 0;
   diag.info('ingesta', `automática (${motivo}): ${nF} fichero(s), ${nE} enlace(s), ${nC} cambio(s) de entregas y notas${r.errores.length ? ', ' + r.errores.length + ' error(es)' : ''}${r.sinCasar ? `, ${r.sinCasar} curso(s) sin carpeta` : ''}`);
   if (!nF && !nC && !nE) return;
-  try { if (Notification.isSupported()) { const partes = [nF && `${nF} fichero${nF > 1 ? 's' : ''}`, nE && `${nE} vídeo${nE > 1 ? 's' : ''} (enlace)`, nC && `${nC} cambio${nC > 1 ? 's' : ''} en entregas y notas`].filter(Boolean); const n = new Notification({ title: 'Novedades del campus traídas', body: partes.join(' · ') + (r.errores.length ? ` · ${r.errores.length} con error (mira Avisos)` : '') }); n.on('click', () => { if (win && !win.isDestroyed()) { win.show(); win.focus(); win.webContents.send('ui:avisos'); } }); n.show(); } } catch {}
+  try { if (Notification.isSupported()) { const partes = [nF && `${nF} fichero${nF > 1 ? 's' : ''}`, nE && `${nE} vídeo${nE > 1 ? 's' : ''} (enlace)`, nC && `${nC} cambio${nC > 1 ? 's' : ''} en entregas y notas`].filter(Boolean); notifica({ title: 'Novedades del campus traídas', body: partes.join(' · ') + (r.errores.length ? ` · ${r.errores.length} con error (mira Avisos)` : '') }, () => { if (win && !win.isDestroyed()) { win.show(); win.focus(); win.webContents.send('ui:avisos'); } }); } } catch {}
   if (win && !win.isDestroyed()) win.webContents.send('vault:changed');
 }
 // Captura rápida (atajo global opcional): ventana pequeña para apuntar una duda o un apunte suelto sin abrir la app entera
@@ -441,7 +461,11 @@ ipcMain.handle('act:descargar', async (e, asset) => {
   if (!fromWin(e) || !profile || actCtl) return { ok: false, msg: actCtl ? 'Ya hay una descarga en curso.' : 'No permitido' };
   const c = await actLee();
   actCtl = new AbortController(); let ult = 0;
-  try { return await actualizarMod.descargar({ repo: c.repo, token: c.token, asset: asset && { id: asset.id, name: asset.name, size: asset.size, digest: asset.digest }, carpeta: app.getPath('downloads'), signal: actCtl.signal, onProgreso: (h, t) => { if (win && !win.isDestroyed() && Date.now() - ult > 250) { ult = Date.now(); win.webContents.send('act:progreso', { hecho: h, total: t }); } } }); }
+  try {
+    const r = await actualizarMod.descargar({ repo: c.repo, token: c.token, asset: asset && { id: asset.id, name: asset.name, size: asset.size, digest: asset.digest }, carpeta: app.getPath('downloads'), signal: actCtl.signal, onProgreso: (h, t) => { if (win && !win.isDestroyed() && Date.now() - ult > 250) { ult = Date.now(); win.webContents.send('act:progreso', { hecho: h, total: t }); } } });
+    if (r && r.ok && r.ruta && r.sha256) { try { escribeJSON(ultDescargaF(), { ruta: path.resolve(r.ruta), sha256: r.sha256 }, { mode: 0o600 }); } catch (err) { logError('actualizar', err); } }   // la única que se podrá instalar
+    return r;
+  }
   finally { actCtl = null; }
 });
 // Instalar la versión descargada (ver instalar.js): ahora (cierra la app, sustituye y reabre) o al cerrar la app. Solo acepta el .zip de este sistema dentro de Descargas.
@@ -455,20 +479,45 @@ const preparaInstalacion = async (ruta, esperada) => {   // el resultado queda e
   if (r.ok) diag.info('actualizar', `preparada: se instalará en ${r.dest}`); else diag.error('actualizar', r.msg);
   return r;
 };
+// «Instalar» solo acepta la última descarga hecha por el proceso principal (ruta y sha256 guardados en userData, fuera del alcance de la ventana)
+// y vuelve a calcular el sha256 antes de prepararla: si el .zip de Descargas se cambió después, no se instala
+const ultDescargaF = () => path.join(app.getPath('userData'), 'ultima-descarga.json');
+const sha256De = (f) => new Promise((res, rej) => { const h = require('crypto').createHash('sha256'); fs.createReadStream(f).on('error', rej).on('data', d => h.update(d)).on('end', () => res(h.digest('hex'))); });
+async function zipDescargado(ruta) {
+  const zip = zipPropio(ruta); if (!zip) return { ok: false, msg: 'El fichero no está en Descargas o no es el de este sistema.' };
+  let u = null; try { u = JSON.parse(fs.readFileSync(ultDescargaF(), 'utf8')); } catch {}
+  if (!u || typeof u.ruta !== 'string' || path.resolve(u.ruta) !== zip || !/^[0-9a-f]{64}$/.test(String(u.sha256))) return { ok: false, msg: 'Ese .zip no es la última versión descargada desde la app: vuelve a descargarla.' };
+  let sha = ''; try { sha = await sha256De(zip); } catch { return { ok: false, msg: 'No se pudo leer el .zip descargado: vuelve a descargarlo.' }; }
+  if (sha !== u.sha256) { diag.aviso('actualizar', `el .zip ${path.basename(zip)} cambió después de descargarlo: no se instala`); return { ok: false, msg: 'El .zip ha cambiado desde que se descargó: vuelve a descargarlo.' }; }
+  return { ok: true, zip };
+}
 const quitaPendiente = () => { if (pendiente) { instalarMod._quita(pendiente.stage); pendiente = null; } };
 ipcMain.handle('act:instalar', async (e, ruta, esperada) => {
-  if (!fromWin(e) || instalacionLanzada || instalando) return { ok: false, msg: instalando ? 'Ya se está preparando la instalación.' : 'No permitido' }; const zip = zipPropio(ruta); if (!zip) return { ok: false, msg: 'El fichero no está en Descargas o no es el de este sistema.' };
+  if (!fromWin(e) || instalacionLanzada || instalando) return { ok: false, msg: instalando ? 'Ya se está preparando la instalación.' : 'No permitido' };
   instalando = true;   // evita dos instalaciones si se pulsa dos veces mientras se prepara
-  let p; try { quitaPendiente(); p = await preparaInstalacion(zip, esperada); } finally { instalando = false; } if (!p.ok) return p;
+  let p; try { const z = await zipDescargado(ruta); if (!z.ok) return z; quitaPendiente(); p = await preparaInstalacion(z.zip, esperada); } finally { instalando = false; } if (!p.ok) return p;
   instalacionLanzada = true; instalarMod.lanzar({ plat: process.platform, script: p.script, nueva: p.nueva, dest: p.dest, stage: p.stage, pid: process.pid, relanzar: true, log: logInst() });
   setTimeout(() => app.quit(), 500); return { ok: true };
 });
 ipcMain.handle('act:instalar-al-cerrar', async (e, on, ruta, esperada) => {
-  if (!fromWin(e)) return { ok: false }; quitaPendiente(); if (!on) return { ok: true, on: false };
-  const zip = zipPropio(ruta); if (!zip) return { ok: false, msg: 'El fichero no está en Descargas o no es el de este sistema.' }; const p = await preparaInstalacion(zip, esperada); if (!p.ok) return p; pendiente = p; return { ok: true, on: true };
+  if (!fromWin(e)) return { ok: false }; if (instalando || instalacionLanzada) return { ok: false, msg: instalando ? 'Ya se está preparando la instalación.' : 'No permitido' };
+  quitaPendiente(); if (!on) return { ok: true, on: false };
+  instalando = true;   // misma marca que «Instalar ahora»: no se preparan dos a la vez
+  try { const z = await zipDescargado(ruta); if (!z.ok) return z; const p = await preparaInstalacion(z.zip, esperada); if (!p.ok) return p; quitaPendiente(); pendiente = p; return { ok: true, on: true }; }
+  finally { instalando = false; }
 });
 app.on('before-quit', () => { if (pendiente && !instalacionLanzada) { instalacionLanzada = true; try { instalarMod.lanzar({ plat: process.platform, script: pendiente.script, nueva: pendiente.nueva, dest: pendiente.dest, stage: pendiente.stage, pid: process.pid, relanzar: false, log: logInst() }); } catch (err) { logError('instalar', err); } } });
-app.whenReady().then(() => instalarMod.limpiaRestos(app.getPath('temp')));
+app.whenReady().then(() => { if (!UNICA) return; instalarMod.limpiaRestos(app.getPath('temp')); limpiaTemporales(); });
+// Restos de la app: carpetas brain-ics-* de «Añadir a mi calendario» (el calendario del sistema ya importó el .ics) y la caché de texto de PDF/Word
+// (userData/textcache), que crecía sin límite: fuera lo de más de 90 días y, si pasa de 300 MB, lo más antiguo
+function limpiaTemporales(ahora = Date.now()) {
+  const t = app.getPath('temp');
+  try { for (const n of fs.readdirSync(t)) { if (!/^brain-ics-[\w]{6}$/.test(n)) continue; const f = path.join(t, n); try { if (ahora - fs.statSync(f).mtimeMs > 60 * 60 * 1000) fs.rmSync(f, { recursive: true, force: true }); } catch {} } } catch {}
+  const dir = path.join(app.getPath('userData'), 'textcache'); let l = [];
+  try { l = fs.readdirSync(dir).map(n => { const f = path.join(dir, n); try { const st = fs.statSync(f); return st.isFile() ? { f, t: Math.max(st.mtimeMs, st.atimeMs), tam: st.size } : null; } catch { return null; } }).filter(Boolean); } catch { return; }
+  let total = 0; l.sort((a, b) => b.t - a.t);
+  for (const x of l) { total += x.tam; if (ahora - x.t > 90 * 864e5 || total > 300 * 1024 * 1024) { try { fs.unlinkSync(x.f); } catch {} } }
+}
 ipcMain.handle('act:cancelar', (e) => { if (fromWin(e) && actCtl) actCtl.abort(); });
 ipcMain.handle('act:mostrar', (e, ruta) => { if (fromWin(e) && typeof ruta === 'string' && path.resolve(ruta).startsWith(path.resolve(app.getPath('downloads')) + path.sep)) shell.showItemInFolder(ruta); });
 // Guardar/abrir un fichero de texto elegido por el usuario (exportar a Anki, copia de seguridad de los datos de la app). Solo extensiones de texto y hasta 8 MB.
@@ -507,7 +556,7 @@ ipcMain.handle('msg:enviar', async (e, d) => {   // solo desde la ventana de la 
   if (r.enviado === true || r.enviado === 'desconocido') mensajesMod.check({ silencioso: true, onCambio: avisaMensajes }).then(avisaMensajes);   // se vuelve a leer la lista para ver el mensaje nuevo
   return r;
 });
-ipcMain.handle('msg:login', (e) => { if (!fromWin(e)) return { ok: false }; diag.info('mensajes', 'pulsado abrir Blackboard desde Mensajes'); return mensajesMod.abrir(() => { mensajesMod.check({ silencioso: true, onCambio: avisaMensajes }).then(avisaMensajes); }); });
+ipcMain.handle('msg:login', (e) => { if (!fromWin(e)) return { ok: false }; diag.info('mensajes', 'pulsado abrir Blackboard desde Mensajes'); const p0 = profile; return mensajesMod.abrir(() => { if (profile === p0) mensajesMod.check({ silencioso: true, onCambio: avisaMensajes }).then(avisaMensajes); }); });
 ipcMain.handle('bbi:scan', (e) => (fromWin(e) && vault ? cur.ingesta.escanear(vault, hoyISO()) : { ok: false, msg: 'No permitido' }));
 ipcMain.handle('bbi:carpetas', (e, ids) => (fromWin(e) && vault && cur.ingesta.crearCarpetas && Array.isArray(ids) ? cur.ingesta.crearCarpetas(vault, ids.map(String).slice(0, 100)) : { ok: false, msg: 'No permitido' }));
 ipcMain.handle('bbi:apply', (e, f, c, d) => (fromWin(e) && vault ? cur.ingesta.aplicar(vault, hoyISO(), Array.isArray(f) ? f : [], Array.isArray(c) ? c : [], Array.isArray(d) ? d : []) : { ok: false, msg: 'No permitido' }));
@@ -521,7 +570,9 @@ ipcMain.handle('bb:login', (e) => {
   diag.info('sesion', `pulsado Iniciar sesión · campus ${profile ? profiles.tipoDe(profile) : '—'} ${host || '(sin URL)'}`);
   try { if (profile && profile.campusUrl && profiles._esPaginaDeLogin(profile.campusUrl)) { diag.aviso('sesion', `la URL del campus del perfil (${host}) es la página de inicio de sesión de la universidad, no el campus`); return { ok: false, msg: `La URL del campus de tu perfil (${host}) es la página de inicio de sesión de la universidad, no el campus. Cámbiala en ✎ Editar perfil por la dirección que ves en el navegador una vez dentro del campus o del aula.` }; } } catch {}
   try {
+    const p0 = profile;
     const r = cur.avisos.abrir(() => {
+      if (profile !== p0) return;   // la ventana se cerró al cambiar o cerrar el perfil: no se revisa nada con el perfil nuevo
       diag.info('sesion', 'ventana cerrada: se comprueba la sesión');
       revisarBB(true).then(s => { diag[s && s.status === 'ok' ? 'info' : 'aviso']('sesion', `resultado: ${s ? s.status + ' · ' + s.msg : 'sin estado'}`); if (s && s.status === 'ok') ingestaAuto('tras iniciar sesión'); }).catch(err => diag.error('sesion', err));
       mensajesMod.check({ silencioso: true, onCambio: avisaMensajes }).then(avisaMensajes).catch(() => {});
@@ -552,37 +603,61 @@ function lanzaSync() {
   if (!win || win.isDestroyed()) return;
   win.webContents.send('sync:start'); sync().then(r => { if (win && !win.isDestroyed()) { win.webContents.send('sync:done', r); if (r.changed) win.webContents.send('vault:changed'); } });
 }
+// Ventanas del campus (inicio de sesión y ocultas de avisos, ingesta, notas y mensajes) que usan la sesión de una partición
+function cierraVentanasDe(partition) {
+  let ses = null; try { ses = session.fromPartition(partition); } catch { return 0; }
+  let n = 0;
+  for (const w of BrowserWindow.getAllWindows()) {
+    if (w === win || w === rapidaWin || w.isDestroyed()) continue;
+    let s2 = null; try { s2 = w.webContents.session; } catch {}
+    if (s2 && (s2 === ses || (s2.storagePath && s2.storagePath === ses.storagePath))) { try { w.destroy(); n++; } catch {} }
+  }
+  return n;
+}
 function desactivar() {
   actToken = '';   // el token de actualizaciones en memoria es del perfil que se cierra
   timers.forEach(t => { clearTimeout(t); clearInterval(t); }); timers = [];
   if (term) { try { term.kill(); } catch {} term = null; }
   if (watcher) { try { watcher.close(); } catch {} watcher = null; }
-  profile = null; vault = null;
+  const anterior = profile;
+  profile = null; vault = null;   // antes de cerrar ventanas: sus avisos de «ventana cerrada» ven que el perfil ya no es el suyo
+  if (anterior) {   // corta lo del campus del perfil que se cierra (ingesta en curso, redacción de un mensaje, ventanas de inicio de sesión y ocultas)
+    try { if (cur.ingesta.cancelar) cur.ingesta.cancelar(); } catch {}
+    try { mensajesMod.redaccionCerrar(); } catch {}
+    try { const n = cierraVentanasDe(profiles.datos(anterior).partition); if (n) diag.info('perfil', `cerradas ${n} ventana(s) del campus del perfil anterior`); } catch {}
+  }
   if (typeof aplicaAtajo === 'function') { aplicaAtajo(); aplicaTema(); }   // sin perfil activo no hay atajo global ni tema propio
   if (typeof rapidaWin !== 'undefined' && rapidaWin && !rapidaWin.isDestroyed()) rapidaWin.close();
 }
-const estadoPerfiles = () => ({ profiles: profiles.lista(), current: profile ? profile.id : null, last: profiles.ultimo(), active: profile ? profiles.vista(profile) : null });
+const estadoPerfiles = () => ({ profiles: profiles.lista(), current: profile ? profile.id : null, last: profiles.ultimo(), active: profile ? profiles.vistaActiva(profile) : null });   // la dirección iCal solo va en el perfil activo
+let colaPin = Promise.resolve();
+const enColaPin = (fn) => { const r = colaPin.then(fn, fn); colaPin = r.catch(() => {}); return r; };
 const ok = (extra) => ({ ok: true, ...extra }), ko = (e) => ({ ok: false, msg: String(e && e.message || e) });
 ipcMain.handle('prof:state', (e) => (fromWin(e) ? estadoPerfiles() : null));
 ipcMain.handle('prof:login', async (e, id, pin) => {
   if (!fromWin(e)) return ko('No permitido');
   const p = profiles.buscar(id); if (!p) { diag.aviso('perfil', `entrar: perfil ${id} no encontrado`); return ko('Perfil no encontrado'); }
   diag.info('perfil', `entrar en el perfil ${p.id} (${p.pin ? 'con' : 'sin'} PIN · campus ${profiles.tipoDe(p)})`);
-  if (pinFallos >= 5) { await sleep(Math.min(30000, 2000 * (pinFallos - 4))); }   // freno suave contra probar PIN uno tras otro
-  if (!profiles.pinOk(p, pin)) { pinFallos++; diag.aviso('perfil', `PIN incorrecto (${pinFallos} seguido${pinFallos > 1 ? 's' : ''})`); return ko('PIN incorrecto'); }
+  // Los intentos de PIN van de uno en uno (en cadena): antes, varios a la vez esperaban el mismo freno y se probaban en paralelo
+  const pinBien = await enColaPin(async () => {
+    if (pinFallos >= 5) { await sleep(Math.min(30000, 2000 * (pinFallos - 4))); }   // freno suave contra probar PIN uno tras otro
+    const bien = await profiles.pinOk(p, pin).catch(() => false);
+    if (!bien) { pinFallos++; diag.aviso('perfil', `PIN incorrecto (${pinFallos} seguido${pinFallos > 1 ? 's' : ''})`); } else if (p.pin) pinFallos = 0;
+    return bien;
+  });
+  if (!pinBien) return ko('PIN incorrecto');
   if (!profiles.esDir(p.vault)) { diag.aviso('perfil', `la carpeta del perfil no existe: ${p.vault}`); return ko('La carpeta del Brain de este perfil ya no existe: edítala para elegir otra'); }
-  pinFallos = 0;
   try { activar(p); } catch (err) { diag.error('perfil', err); return ko('No se pudo abrir el perfil: ' + (err && err.message || err)); }
   diag.info('perfil', `perfil abierto (${L.esBrain(p.vault) ? 'Brain' : 'carpeta libre'})`); return ok(estadoPerfiles());
 });
-ipcMain.handle('prof:create', (e, d) => { if (!fromWin(e)) return ko('No permitido'); try { const p = profiles.crear(d || {}); return ok({ id: p.id }); } catch (err) { return ko(err); } });
-ipcMain.handle('prof:update', (e, id, d, pinActual) => {
+ipcMain.handle('prof:create', async (e, d) => { if (!fromWin(e)) return ko('No permitido'); try { const p = await profiles.crear(d || {}); return ok({ id: p.id }); } catch (err) { return ko(err); } });
+ipcMain.handle('prof:update', async (e, id, d, pinActual) => {
   if (!fromWin(e)) return ko('No permitido');
-  try { const p = profiles.editar(id, d || {}, pinActual); if (profile && profile.id === id) activar(p); return ok(estadoPerfiles()); } catch (err) { return ko(err); }
+  try { const p = await enColaPin(() => profiles.editar(id, d || {}, pinActual)); if (profile && profile.id === id) activar(p); return ok(estadoPerfiles()); } catch (err) { return ko(err); }
 });
-ipcMain.handle('prof:delete', (e, id, pin) => {
+ipcMain.handle('prof:delete', async (e, id, pin) => {
   if (!fromWin(e)) return ko('No permitido');
-  try { const p = profiles.borrar(id, pin); try { session.fromPartition(profiles.datos(p).partition).clearStorageData(); } catch {} if (profile && profile.id === id) desactivar(); return ok(estadoPerfiles()); } catch (err) { return ko(err); }
+  try { const p = await enColaPin(() => profiles.borrar(id, pin)); try { session.fromPartition(profiles.datos(p).partition).clearStorageData(); } catch {} if (profile && profile.id === id) desactivar(); return ok(estadoPerfiles()); } catch (err) { return ko(err); }
 });
 ipcMain.handle('prof:logout', (e) => { if (!fromWin(e)) return; desactivar(); win.webContents.reload(); });
 ipcMain.handle('prof:pickFolder', async (e) => {
@@ -646,32 +721,38 @@ function buscaGit(plat = process.platform, env = process.env, existe = fs.exists
 const GIT = buscaGit();
 // Entorno de git: sin preguntas (ni HTTPS ni SSH: si hiciera falta una contraseña, falla en vez de colgarse), mensajes en inglés
 // (los avisos se reconocen por su texto) y sin ventana de consola en Windows
-const gitOpts = (timeout) => ({ cwd: vault, timeout, windowsHide: true, maxBuffer: 16 * 1024 * 1024,
+// cwd: la carpeta del Brain capturada al pedir la operación (nunca la global `vault`, que cambia al cambiar de perfil)
+const gitOpts = (timeout, cwd) => ({ cwd, timeout, windowsHide: true, maxBuffer: 16 * 1024 * 1024,
   env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C', LANGUAGE: 'C', GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND || 'ssh -o BatchMode=yes -o ConnectTimeout=15' } });
-const git = (args, timeout = 60000) => new Promise(res => execFile(GIT, args, gitOpts(timeout),
-  (err, so, se) => res({ err, out: ((so || '') + (se || '')).trim() })));
+const gitEn = (cwd, args, timeout = 60000) => (!cwd ? Promise.resolve({ err: new Error('sin carpeta'), out: '' }) : new Promise(res => execFile(GIT, args, gitOpts(timeout, cwd),
+  (err, so, se) => res({ err, out: ((so || '') + (se || '')).trim() }))));   // sin carpeta no se ejecuta git (con cwd null correría en la carpeta del proceso)
 // Cola de operaciones de git: sincronizar, publicar y el LED no corren a la vez (si no, git falla con «index.lock exists»)
 let gitCola = Promise.resolve();
 const enCola = (fn) => { const p = gitCola.then(fn, fn); gitCola = p.catch(() => {}); return p; };
+// Encola con la carpeta del perfil de ese momento; si al llegar su turno el perfil ya es otro, no se toca nada (`cambio` es lo que se devuelve)
+const enColaEn = (dir, fn, cambio) => enCola(() => (!dir || vault !== dir ? cambio : fn(dir)));
+const CAMBIO_PERFIL = { ok: false, msg: 'Se cambió de perfil antes de empezar: no se ha hecho nada' };
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 // Conectar el móvil (Ajustes): repositorio y rama del Brain para mostrarlos como QR. Solo eso: nunca credenciales ni tokens.
 const enlaceMod = require('./enlace');
 ipcMain.handle('movil:enlace', async (e) => {
   if (!fromWin(e)) return { ok: false };
-  if (!vault) return { ok: false, msg: 'Abre primero tu Brain.' };
-  const r = await git(['remote', 'get-url', 'origin'], 15000);
+  const dir = vault; if (!dir) return { ok: false, msg: 'Abre primero tu Brain.' };
+  const r = await gitEn(dir, ['remote', 'get-url', 'origin'], 15000);
   if (r.err) return { ok: false, msg: 'Esta carpeta no tiene un repositorio remoto (origin): sube tu Brain a GitHub para poder abrirlo en el móvil.' };
   const repo = enlaceMod.repoDeRemoto(r.out.split('\n')[0]);
   if (!repo) return { ok: false, msg: 'El repositorio de esta carpeta no está en GitHub; el móvil solo lee repositorios de GitHub.' };
-  const b = await git(['rev-parse', '--abbrev-ref', 'HEAD'], 15000), rama = !b.err && b.out && b.out !== 'HEAD' ? b.out.split('\n')[0] : 'main';
+  const b = await gitEn(dir, ['rev-parse', '--abbrev-ref', 'HEAD'], 15000), rama = !b.err && b.out && b.out !== 'HEAD' ? b.out.split('\n')[0] : 'main';
   try { return { ok: true, repo, branch: rama, enlace: enlaceMod.construyeEnlace({ repo, branch: rama }) }; } catch (x) { return { ok: false, msg: String(x.message || x) }; }
 });
-let syncing = null;
+const syncing = new Map();   // por carpeta: un pull en curso de un perfil no se devuelve como resultado de otro
 async function sync() {
-  if (!vault) return { ok: false, msg: 'Sin carpeta del Brain' };
-  if (!fs.existsSync(path.join(vault, '.git'))) return { ok: true, msg: 'Carpeta local: no usa GitHub' };
-  if (syncing) return syncing;
-  syncing = enCola(async () => {
+  const dir = vault;
+  if (!dir) return { ok: false, msg: 'Sin carpeta del Brain' };
+  if (!fs.existsSync(path.join(dir, '.git'))) return { ok: true, msg: 'Carpeta local: no usa GitHub' };
+  if (syncing.has(dir)) return syncing.get(dir);
+  const git = (args, t) => gitEn(dir, args, t);
+  const pr = enColaEn(dir, async () => {
     const before = (await git(['rev-parse', 'HEAD'])).out;
     let r;
     for (let i = 0; i < 4; i++) {
@@ -698,12 +779,13 @@ async function sync() {
     if (before === after) return { ok: true, msg: 'Al día con GitHub' };
     const n = (await git(['rev-list', '--count', `${before}..${after}`])).out;
     return { ok: true, changed: true, msg: `Descargados ${n} commit(s) nuevos de GitHub` };
-  }).finally(() => { syncing = null; });
-  return syncing;
+  }, CAMBIO_PERFIL).finally(() => { syncing.delete(dir); });
+  syncing.set(dir, pr);
+  return pr;
 }
 ipcMain.handle('git:sync', async (e) => {
   if (!fromWin(e)) return { ok: false, msg: 'No permitido' };
-  const r = await sync(); if (r.changed) envia('vault:changed');
+  const dir = vault, r = await sync(); if (r.changed && vault === dir) envia('vault:changed');
   if (r.conflicto && win && !win.isDestroyed()) dialog.showMessageBox(win, { type: 'warning', title: 'Conflicto con GitHub', message: 'No se pudo sincronizar: hay un conflicto', detail: r.msg, buttons: ['Entendido'] });   // solo al pulsar sincronizar a mano
   return r;
 });
@@ -736,16 +818,18 @@ app.on('before-quit', () => { if (term) try { term.kill(); } catch {} });
 
 // ---- Estado respecto a GitHub (alimenta el LED) ----
 // ok = igual que origin · behind = hay commits nuevos en GitHub · ahead = hay cosas sin subir · err = sin conexión
-const estado = () => enCola(estadoGit);
-async function estadoGit() {
-  if (!vault) return { state: 'err', msg: 'Sin carpeta del Brain' };
-  if (!fs.existsSync(path.join(vault, '.git'))) return { state: 'nogit', msg: 'Carpeta local (sin GitHub)', pend: 0, at: Date.now() };
-  const f = await git(['fetch', '--quiet'], 20000);
-  if (f.err) return { state: 'err', msg: 'Sin conexión con GitHub' };
+const estado = () => { const dir = vault; return dir ? enColaEn(dir, estadoGit, { state: 'err', msg: 'Se cambió de perfil' }) : Promise.resolve({ state: 'err', msg: 'Sin carpeta del Brain' }); };
+// git fetch como mucho una vez por minuto y carpeta: el LED se pide en cada foco de la ventana y cada fetch es una conexión a GitHub
+let ultFetch = { dir: null, at: 0, err: false };
+async function estadoGit(dir) {
+  if (!fs.existsSync(path.join(dir, '.git'))) return { state: 'nogit', msg: 'Carpeta local (sin GitHub)', pend: 0, at: Date.now() };
+  const git = (args, t) => gitEn(dir, args, t);
+  if (ultFetch.dir !== dir || Date.now() - ultFetch.at >= 60000) { const f = await git(['fetch', '--quiet'], 20000); ultFetch = { dir, at: Date.now(), err: !!f.err }; }
+  if (ultFetch.err) return { state: 'err', msg: 'Sin conexión con GitHub' };
   const c = await git(['rev-list', '--left-right', '--count', 'HEAD...@{u}']);
   if (c.err) return { state: 'err', msg: 'La rama no tiene upstream' };
   const [ahead, behind] = c.out.split(/\s+/).map(Number);
-  let pend = 0; try { pend = (await cambiosApuntes()).length; } catch {}
+  let pend = 0; try { pend = (await cambiosApuntes(dir)).length; } catch {}
   return { state: behind ? 'behind' : (ahead || pend) ? 'ahead' : 'ok', ahead, behind, pend, at: Date.now() };
 }
 ipcMain.handle('git:status', (e) => (fromWin(e) ? estado() : { state: 'err', msg: 'No permitido' }));
@@ -753,56 +837,60 @@ ipcMain.handle('git:status', (e) => (fromWin(e) ? estado() : { state: 'err', msg
 // ---- Publicar apuntes: commit + push SOLO de apuntes/, entregas/ y la ficha de cada asignatura (ver src/publicar.js) ----
 const PUB = require('./publicar.js'), PATHSPECS = PUB.PATHSPECS;
 const SOSPECHA = /-----BEGIN [A-Z ]*PRIVATE KEY|AKIA[0-9A-Z]{16}|(?:password|passwd|secret|api[_-]?key|token)\s*[:=]\s*\S{6,}/i;
-async function cambiosApuntes() {
+async function cambiosApuntes(dir) {
+  if (!dir) throw new Error('Sin carpeta del Brain');
   // execFile directo: git() hace trim() y comería el espacio inicial del estado ' M'
-  const raw = await new Promise((res, rej) => execFile(GIT, ['-c', 'core.quotePath=false', 'status', '--porcelain', '-z', '-uall', '--', ...PATHSPECS], gitOpts(30000), (e, so) => e ? rej(new Error(String(e.message))) : res(so || '')));
-  const files = PUB.parseEstado(raw, (f) => SOSPECHA.test(fs.readFileSync(path.join(vault, f), 'utf8')));
+  const raw = await new Promise((res, rej) => execFile(GIT, ['-c', 'core.quotePath=false', 'status', '--porcelain', '-z', '-uall', '--', ...PATHSPECS], gitOpts(30000, dir), (e, so) => e ? rej(new Error(String(e.message))) : res(so || '')));
+  const files = PUB.parseEstado(raw, (f) => SOSPECHA.test(fs.readFileSync(path.join(dir, f), 'utf8')));
   // Notas que se quedan casi vacías respecto a lo último publicado: se avisa en la lista (no se bloquea)
   if (files.some(f => f.status === 'modificado')) {
-    const ns = await new Promise((res) => execFile(GIT, ['-c', 'core.quotePath=false', 'diff', '--numstat', '-z', 'HEAD', '--', ...PATHSPECS], gitOpts(30000), (e, so) => res(e ? '' : so || '')));
+    const ns = await new Promise((res) => execFile(GIT, ['-c', 'core.quotePath=false', 'diff', '--numstat', '-z', 'HEAD', '--', ...PATHSPECS], gitOpts(30000, dir), (e, so) => res(e ? '' : so || '')));
     const rec = PUB.recortes(ns);
     for (const f of files) if (rec[f.path]) f.pierde = rec[f.path];
   }
   return files;
 }
-ipcMain.handle('push:preview', async (e) => { if (!fromWin(e)) return { ok: false, msg: 'No permitido' }; if (!L.esBrain(vault)) return { ok: false, msg: 'Publicar apuntes solo está disponible en carpetas con estructura de Brain' }; try { return { ok: true, files: await cambiosApuntes() }; } catch (e) { return { ok: false, msg: String(e.message || e) }; } });
+ipcMain.handle('push:preview', async (e) => { if (!fromWin(e)) return { ok: false, msg: 'No permitido' }; const dir = vault; if (!dir || !L.esBrain(dir)) return { ok: false, msg: 'Publicar apuntes solo está disponible en carpetas con estructura de Brain' }; try { return { ok: true, files: await cambiosApuntes(dir) }; } catch (e) { return { ok: false, msg: String(e.message || e) }; } });
 const NET = /resolve host|unable to access|Could not read|timed out|Connection/i;
-async function conReintentos(args) { let r; for (let i = 0; i < 4; i++) { r = await git(args); if (!r.err || !NET.test(r.out)) break; await sleep(5000); } return r; }
-ipcMain.handle('push:do', (e, message, opts) => (fromWin(e) ? enCola(() => publicar(message, opts)) : { ok: false, msg: 'No permitido' }));
+async function conReintentos(dir, args) { let r; for (let i = 0; i < 4; i++) { r = await gitEn(dir, args); if (!r.err || !NET.test(r.out)) break; await sleep(5000); } return r; }
+ipcMain.handle('push:do', (e, message, opts) => (fromWin(e) ? enColaEn(vault, (dir) => publicar(dir, message, opts), CAMBIO_PERFIL) : { ok: false, msg: 'No permitido' }));
 // Recuperar notas borradas en esta copia: las vuelve a sacar de lo último publicado (HEAD). Solo rutas que figuran como borradas.
-ipcMain.handle('push:recuperar', (e, rutas) => (fromWin(e) ? enCola(async () => {
+ipcMain.handle('push:recuperar', (e, rutas) => (fromWin(e) ? enColaEn(vault, async (dir) => {
   try {
-    const borradas = new Set((await cambiosApuntes()).filter(f => f.status === 'borrado').map(f => f.path));
+    const borradas = new Set((await cambiosApuntes(dir)).filter(f => f.status === 'borrado').map(f => f.path));
     const sel = (Array.isArray(rutas) ? rutas : []).map(String).filter(r => borradas.has(r));
     if (!sel.length) return { ok: false, msg: 'No hay notas borradas que recuperar' };
-    const r = await git(['checkout', 'HEAD', '--', ...sel]);
+    if (vault !== dir) return CAMBIO_PERFIL;
+    const r = await gitEn(dir, ['checkout', 'HEAD', '--', ...sel]);
     if (r.err) return { ok: false, msg: 'git checkout: ' + r.out.slice(0, 200) };
     envia('vault:changed');
     return { ok: true, msg: `Recuperadas ${sel.length} nota(s)` };
   } catch (err) { return { ok: false, msg: String(err.message || err) }; }
-}) : { ok: false, msg: 'No permitido' }));
-async function publicar(message, opts = {}) {
-  if (!L.esBrain(vault)) return { ok: false, msg: 'Publicar apuntes solo está disponible en carpetas con estructura de Brain' };
+}, CAMBIO_PERFIL) : { ok: false, msg: 'No permitido' }));
+async function publicar(dir, message, opts = {}) {
+  if (!dir || !L.esBrain(dir)) return { ok: false, msg: 'Publicar apuntes solo está disponible en carpetas con estructura de Brain' };
+  const git = (args, t) => gitEn(dir, args, t);
   try {
-    const files = await cambiosApuntes();
+    const files = await cambiosApuntes(dir);
     if (!files.length) return { ok: true, msg: 'No hay notas nuevas que publicar (apuntes, entregas ni fichas)' };
     // Solo se suben las nuevas y modificadas; una nota borrada solo se borra en GitHub si se marcó a mano (ver src/publicar.js)
     const pl = PUB.plan(files, opts && opts.borrar), rutas = [...pl.subir, ...pl.borrar];
     if (!rutas.length) return { ok: true, msg: `Solo hay ${pl.omitidos.length} nota(s) borrada(s) sin marcar: márcalas para borrarlas también en GitHub o pulsa «Recuperar»` };
     const msg = (String(message || '').trim() || PUB.mensaje(rutas.map(p => ({ path: p })))).slice(0, 200);
+    if (vault !== dir) return CAMBIO_PERFIL;   // última comprobación antes de escribir en git
     let r;
     if (pl.subir.length) { r = await git(['add', '--', ...pl.subir]); if (r.err) return { ok: false, msg: 'git add: ' + r.out }; }
     if (pl.borrar.length) { r = await git(['rm', '--cached', '--quiet', '--ignore-unmatch', '--', ...pl.borrar]); if (r.err) return { ok: false, msg: 'git rm: ' + r.out }; }
     r = await git(['commit', '-m', msg, '--', ...rutas]); if (r.err) return { ok: false, msg: 'git commit: ' + r.out.slice(0, 200) };   // --only con las rutas exactas: nada más entra en el commit
-    r = await conReintentos(['push']);
+    r = await conReintentos(dir, ['push']);
     if (r.err && /rejected|non-fast-forward|fetch first/i.test(r.out)) {      // remoto con commits nuevos: rebase de la rama y reintento (nunca force)
-      const rb = await conReintentos(['pull', '--rebase', '--autostash']);
+      const rb = await conReintentos(dir, ['pull', '--rebase', '--autostash']);
       if (rb.err) { await git(['rebase', '--abort']); return { ok: false, msg: 'Commit hecho en local, pero el remoto ha cambiado y el rebase falló (abortado, nada perdido): ' + rb.out.slice(-160) }; }
-      r = await conReintentos(['push']);
+      r = await conReintentos(dir, ['push']);
     }
     if (r.err) return { ok: false, msg: 'Commit hecho en local, pero el push falló: ' + r.out.slice(-200) };
     const h = (await git(['rev-parse', '--short', 'HEAD'])).out;
-    envia('vault:changed');
+    if (vault === dir) envia('vault:changed');
     return { ok: true, msg: `Publicadas ${rutas.length} nota(s) en GitHub (${h})` + (pl.omitidos.length ? ` · ${pl.omitidos.length} borrada(s) sin publicar` : '') };
   } catch (e) { return { ok: false, msg: String(e.message || e) }; }
 }
@@ -854,7 +942,8 @@ function createWindow() {
   win.webContents.on('will-navigate', soloApp); win.webContents.on('will-redirect', soloApp);
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  if (!UNICA) return;   // otra copia ya está abierta: esta se cierra (la otra viene al frente)
   // Permisos de la sesión de la app: solo avisos del temporizador, copiar al portapapeles y pantalla completa (Electron concede todo por defecto)
   const PERM_APP = new Set(['notifications', 'clipboard-sanitized-write', 'fullscreen']);
   session.defaultSession.setPermissionRequestHandler((_wc, perm, cb) => cb(PERM_APP.has(perm)));
@@ -881,7 +970,7 @@ app.whenReady().then(() => {
   // Un único perfil sin PIN entra solo (antes de abrir la ventana, para que la interfaz ya lo encuentre activo);
   // con varios perfiles, o con PIN, la persona elige quién es y, si hace falta, pone su PIN
   let l = profiles.lista(), auto = l.length === 1 && !l[0].hasPin && profiles.esDir(l[0].vault) ? profiles.buscar(l[0].id) : null;
-  if (HUMO && process.env.BRAIN_HUMO_BRAIN) { const p = profiles.crear({ name: 'Humo', vault: process.env.BRAIN_HUMO_BRAIN, campusUrl: '' }); auto = profiles.buscar(p.id); }
+  if (HUMO && process.env.BRAIN_HUMO_BRAIN) { const p = await profiles.crear({ name: 'Humo', vault: process.env.BRAIN_HUMO_BRAIN, campusUrl: '' }); auto = profiles.buscar(p.id); }
   if (auto) activar(auto);
   createWindow();
   if (auto && !HUMO) win.webContents.once('did-finish-load', lanzaSync);

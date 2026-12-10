@@ -18,6 +18,8 @@ async function cargaAsignaturas() {
   subs.forEach((a, i) => { NOMBRES[a.sigla] = NOMBRES_DEF[a.sigla] || (a.libre ? a.nombre : `${a.sigla.toUpperCase()} · ${a.nombre}`); COLOR[a.sigla] = COLOR_DEF[a.sigla] || PALETA[i % PALETA.length]; });
 }
 const el = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
+// Accesibilidad: un div o un <a> sin href con onclick se alcanza con Tab y se activa con Enter o Espacio
+const pulsable = (e, rol = 'button') => { e.tabIndex = 0; e.setAttribute('role', rol); e.addEventListener('keydown', (ev) => { if (ev.target === e && (ev.key === 'Enter' || ev.key === ' ') && !ev.isComposing) { ev.preventDefault(); e.click(); } }); return e; };
 const norm = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 const short = (n) => n.title.replace(/^[A-Z]+ · /, '');
 const sigOf = (n) => n.path.split('/')[1];
@@ -54,27 +56,28 @@ async function load(auto) {
 // Durante un repintado automático no se repiten las animaciones de entrada
 function refrescoSuave() { document.body.classList.add('refresco'); setTimeout(() => document.body.classList.remove('refresco'), 500); }
 
+const treePlegados = new Set(), treeBorAbiertos = new Set();   // grupos plegados y «Borradores» abiertos: se conservan al rehacer el lateral (cada cambio del Brain lo rehace)
 function buildTree() {
-  tree.replaceChildren();
+  const y = tree.scrollTop; tree.replaceChildren();
   const by = {};
   for (const n of [...notes].sort((a, b) => a.path.localeCompare(b.path, 'es', { numeric: true }))) (by[sigOf(n)] ||= []).push(n);
   for (const s of Object.keys(by).sort()) {
     const g = el('div', 'grp'); g.style.setProperty('--c', COLOR[s] || ''); g.dataset.s = s;
     g.append(el('i'), document.createTextNode(NOMBRES[s] || s.toUpperCase()), el('span', null, by[s].filter(n => !n.borrador).length));
-    const box = el('div'); g.onclick = () => { box.hidden = !box.hidden; };
+    const box = el('div'); box.hidden = treePlegados.has(s); g.setAttribute('aria-expanded', String(!box.hidden)); g.onclick = () => { box.hidden = !box.hidden; if (box.hidden) treePlegados.add(s); else treePlegados.delete(s); g.setAttribute('aria-expanded', String(!box.hidden)); }; pulsable(g);
     tree.append(g, box);
-    const item = (n) => { const it = el('a', 'it', short(n) + (n.externo ? ' ↗' : '')); it.dataset.p = n.path; it.title = n.title; it.onclick = () => go(n.path); return it; };
+    const item = (n) => { const it = el('a', 'it', short(n) + (n.externo ? ' ↗' : '')); it.dataset.p = n.path; it.title = n.title; it.onclick = () => go(n.path); return pulsable(it, 'link'); };
     // primero lo que sale del material del profesor (PDF, PPTX…), por tema; los borradores sin material de clase van plegados al final
     for (const n of by[s].filter(n => !n.borrador)) box.append(item(n));
     const bor = by[s].filter(n => n.borrador);
     if (bor.length) {
-      const sub = el('div', 'sub', `Borradores sin material de clase (${bor.length})`), cj = el('div'); cj.hidden = !(current && bor.some(n => n.path === current));
-      sub.onclick = (e) => { e.stopPropagation(); cj.hidden = !cj.hidden; sub.classList.toggle('open', !cj.hidden); }; sub.classList.toggle('open', !cj.hidden);
+      const sub = el('div', 'sub', `Borradores sin material de clase (${bor.length})`), cj = el('div'); cj.hidden = !(treeBorAbiertos.has(s) || (current && bor.some(n => n.path === current)));
+      sub.onclick = (e) => { e.stopPropagation(); cj.hidden = !cj.hidden; if (cj.hidden) treeBorAbiertos.delete(s); else treeBorAbiertos.add(s); sub.classList.toggle('open', !cj.hidden); }; sub.classList.toggle('open', !cj.hidden); pulsable(sub);
       sub.title = 'Apuntes escritos a partir del temario, no de lo que sube el profesor. Contrástalos con el material de clase.';
       for (const n of bor) cj.append(item(n)); box.append(sub, cj);
     }
   }
-  markOn();
+  tree.scrollTop = y; markOn();
 }
 const markOn = () => document.querySelectorAll('.it[data-p]').forEach(i => i.classList.toggle('on', i.dataset.p === current));
 
@@ -97,7 +100,7 @@ function render(body) {
     return n ? `[${label}](#n/${encodeURIComponent(n.path)})` : `[${label}](#roto)`;
   });
   // Sin formularios, mapas de imagen ni estilos: un apunte (o una respuesta de la IA guardada como apunte) no puede navegar la ventana ni taparla
-  return DOMPurify.sanitize(marked.parse(md, { gfm: true }), { FORBID_TAGS: ['form', 'button', 'textarea', 'select', 'style', 'map', 'area', 'iframe', 'object', 'embed'], FORBID_ATTR: ['style', 'formaction', 'action'] });
+  return DOMPurify.sanitize(marked.parse(md, { gfm: true }), { FORBID_TAGS: ['form', 'button', 'textarea', 'select', 'style', 'map', 'area', 'iframe', 'object', 'embed'], FORBID_ATTR: ['style', 'formaction', 'action', 'id', 'name'] });   // sin id ni name: un apunte no puede tapar los #id de la app (el índice pone sus id h-… después)
 }
 
 // Aviso breve abajo a la derecha (no bloquea ni roba el foco)
@@ -116,7 +119,7 @@ function show(p) {
   const body = el('div'); body.innerHTML = render(n.body); doc.append(...body.childNodes);
   const re = new RegExp('\\[\\[(?:[^\\]|]*/)?' + n.base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?:\\.md)?(?:[#|][^\\]]*)?\\]\\]', 'i');
   const bl = notes.filter(o => o.path !== p && re.test(o.body));
-  if (bl.length) { const b = el('div', 'back'); b.append(el('b', null, `Enlazada desde ${bl.length}`)); for (const o of bl) { const a = el('a', 'it', short(o)); a.onclick = () => go(o.path); b.append(a); } doc.append(b); }
+  if (bl.length) { const b = el('div', 'back'); b.append(el('b', null, `Enlazada desde ${bl.length}`)); for (const o of bl) { const a = el('a', 'it', short(o)); a.onclick = () => go(o.path); b.append(pulsable(a, 'link')); } doc.append(b); }
   doc.scrollTop = 0;
 }
 doc.addEventListener('click', (e) => {
@@ -138,7 +141,7 @@ function subject(s) {
   for (const n of notes.filter(n => sigOf(n) === s)) {
     const a = el('a', 'it'); a.append(el('b', null, short(n)));
     const tl = (n.body.match(/\*\*TL;DR\*\*:\s*(.+)/) || [])[1]; if (tl) a.append(el('small', null, tl.slice(0, 160) + (tl.length > 160 ? '…' : '')));
-    a.onclick = () => go(n.path); list.append(a);
+    a.onclick = () => go(n.path); list.append(pulsable(a, 'link'));
   }
   doc.append(list);
 }
@@ -151,9 +154,9 @@ function home() {
   for (const s of Object.keys(NOMBRES)) {
     const k = notes.filter(n => sigOf(n) === s).length;
     const c = el('div', 'card'); c.style.setProperty('--c', COLOR[s]); c.dataset.s = s; const b = el('b'); b.append(el('i'), document.createTextNode(NOMBRES[s])); c.append(b, el('span', null, k ? `${k} apunte(s)` : 'sin apuntes'));
-    c.onclick = () => goSubject(s); grid.append(c);
+    c.onclick = () => goSubject(s); grid.append(pulsable(c));
   }
-  if (typeof dialogoAsignatura === 'function') { const add = el('div', 'card'); add.append(el('b', null, '＋ Añadir asignatura'), el('span', null, 'Crea su ficha y carpetas en tu Brain')); add.onclick = () => dialogoAsignatura().then(ok => ok && load()); grid.append(add); }
+  if (typeof dialogoAsignatura === 'function') { const add = el('div', 'card'); add.append(el('b', null, '＋ Añadir asignatura'), el('span', null, 'Crea su ficha y carpetas en tu Brain')); add.onclick = () => dialogoAsignatura().then(ok => ok && load()); grid.append(pulsable(add)); }
   doc.append(grid);
   if (!Object.keys(NOMBRES).length) doc.append(el('p', 'dsub', modoVault === 'carpeta' ? 'Esta carpeta aún no tiene apuntes (.md, .txt, PDF…). Crea una subcarpeta por asignatura o pulsa «＋ Añadir asignatura».' : 'Tu Brain aún no tiene asignaturas: añade la primera con «＋ Añadir asignatura».'));
 }
@@ -165,7 +168,7 @@ function search(text) {
   for (const { n } of out.slice(0, 80)) {
     const it = el('a', 'it res'); it.dataset.p = n.path; it.append(el('div', null, short(n)));
     const i = norm(n.body).indexOf(terms[0]); if (i >= 0) it.append(el('span', 'snip', '…' + n.body.slice(Math.max(0, i - 30), i + 90).replace(/\s+/g, ' ') + '…'));
-    it.onclick = () => go(n.path); tree.append(it);
+    it.onclick = () => go(n.path); tree.append(pulsable(it, 'link'));
   }
   markOn();
 }
@@ -231,7 +234,8 @@ const drop = $('#drop');
 drop.addEventListener('drop', e => addPaths([...e.dataTransfer.files].map(f => window.brain.pathOf(f))));
 window.addEventListener('dragover', e => e.preventDefault()); window.addEventListener('drop', e => e.preventDefault());
 mGo.onclick = async () => {
-  mGo.disabled = true; const r = await window.brain.copyFiles($('#m-sigla').value, $('#m-sub').value, queue);
+  mGo.disabled = true; let r; try { r = await window.brain.copyFiles($('#m-sigla').value, $('#m-sub').value, queue); } catch (e) { r = { hechos: [], fallos: [String(e && e.message || e)] }; }
+  r = r || {}; r.hechos = r.hechos || []; r.fallos = r.fallos || (r.hechos.length ? [] : ['sin respuesta']);   // si falla la copia el botón no se queda bloqueado
   mMsg.textContent = (r.hechos.length ? `Subidos ${r.hechos.length}: ${r.hechos.join(', ')}` : '') + (r.fallos.length ? ' · Fallos: ' + r.fallos.join('; ') : '');
   queue = []; paintQueue();
 };
@@ -269,7 +273,7 @@ pGo.onclick = async () => {
   if (borrar.length && !confirm(`Se borrarán en GitHub ${borrar.length} nota(s):\n\n${borrar.map(b => '· ' + b.replace('02-Asignaturas/', '')).join('\n')}\n\n¿Seguro?`)) return;
   pGo.disabled = true; pRes.textContent = 'Publicando…';
   let r; try { r = await window.brain.pushDo($('#p-msg').value, { borrar }); } catch (e) { r = { ok: false, msg: String(e && e.message || e) }; }
-  pRes.textContent = r.msg; pRes.classList.toggle('err', !r.ok); if (!r.ok) pGo.disabled = false; refreshStatus();
+  r = r || { ok: false, msg: 'Sin respuesta' }; pRes.textContent = r.msg || (r.ok ? 'Publicado' : 'No se pudo publicar'); pRes.classList.toggle('err', !r.ok); if (!r.ok) pGo.disabled = false; refreshStatus();
 };
 pRec.onclick = async () => {
   const rutas = pFiles.filter(f => f.status === 'borrado').map(f => f.path);
@@ -280,6 +284,8 @@ pRec.onclick = async () => {
   await openPush(); pRes.textContent = r.msg + (pRes.textContent ? ' · ' + pRes.textContent : ''); refreshStatus();
 };
 $('#pushbtn').onclick = openPush; $('#p-cancel').onclick = () => { pm.hidden = true; };
+// Escape cierra Subir y Publicar (como «Mover a Corregido»)
+document.addEventListener('keydown', (e) => { if (e.key !== 'Escape') return; if (!modal.hidden) { e.preventDefault(); modal.hidden = true; } else if (!pm.hidden) { e.preventDefault(); pm.hidden = true; } });
 window.brain.onPushRequest(openPush);
 
 // ---- Dashboard nativo (calculado desde las fichas y entregas del Brain) ----
@@ -294,8 +300,12 @@ const fdate = (d) => d ? new Date(d + 'T00:00').toLocaleDateString('es-ES', { da
 // abierta aunque no cambiara nada visible: Avisos «se recargaba todo el rato» y la lista de «Ingestar novedades» volvía arriba. Ahora solo se repinta si cambian los datos.
 let firmaDash = null, firmaBB = null;
 const firmaDe2 = (o, fuera) => { try { return JSON.stringify(o, (k, v) => (fuera.includes(k) ? undefined : v)); } catch { return String(Math.random()); } };
-async function loadDash() { try { dash = await window.brain.dashData(); } catch (e) { dash = { error: String(e) }; } updateBell(); const f = firmaDe2(dash, ['generado']); if (f === firmaDash) { if (typeof hoyToca === 'function' && view === 'notes') hoyToca(true); return; } firmaDash = f; if (view === 'dash') drawDash(); else if (view === 'avisos') drawAvisos(); else if (view === 'horario') { if (!horForm && !horImp) drawHorario(); } else if (view === 'notas') drawNotas(); else if (view === 'plan' && typeof drawPlan === 'function') drawPlan(); }
+async function loadDash() { try { dash = await window.brain.dashData(); } catch (e) { dash = { error: String(e) }; } updateBell(); const f = firmaDe2(dash, ['generado']); if (f === firmaDash) { if (typeof hoyToca === 'function' && view === 'notes') hoyToca(true); return; } firmaDash = f; if (view === 'dash') drawDash(); else if (view === 'avisos') drawAvisos(); else if (view === 'horario') { if (!horForm && !horImp) drawHorario(); } else if (view === 'notas') drawNotas(); else if (view === 'plan' && typeof drawPlan === 'function') drawPlan(true); }
 async function loadBB() { try { bb = await window.brain.bbState(); } catch { bb = null; } updateBell(); const f = firmaDe2(bb, []); if (f === firmaBB) return; firmaBB = f; if (view === 'dash') drawDash(); else if (view === 'avisos') drawAvisos(); else if (view === 'ajustes') pintaSesion(); if (typeof hoyToca === 'function') hoyToca(true); }
+// Pasada la medianoche dash.hoy se queda en el día anterior: al cambiar de día (cada minuto o al volver a la ventana) se recalcula
+let diaPedido = '';
+function compruebaDia() { if (!dash || !dash.hoy) return; const h = isoDe(new Date()); if (h === dash.hoy || h === diaPedido) return; diaPedido = h; loadDash().then(() => { if (view === 'notes' && typeof hoyToca === 'function') hoyToca(true); }); }
+setInterval(compruebaDia, 60000); window.addEventListener('focus', () => compruebaDia());
 const diasHasta = (f) => Math.round((new Date(f + 'T00:00') - new Date(dash.hoy + 'T00:00')) / 864e5);
 const cercanas = () => dash && dash.items ? dash.items.filter(i => (i.col === 'todo' || i.col === 'doing') && i.fecha && diasHasta(i.fecha) >= 0 && diasHasta(i.fecha) <= 7) : [];
 // Avisos «sin ver»: una entrega cercana avisa una vez por tramo (7 días, 3, 1 y hoy), igual que la notificación del sistema; al abrir Avisos se marca como vista y la campana se apaga
@@ -351,7 +361,7 @@ function drawAvisos() {
   box.append(h);
   for (const n of ((bb && bb.novedades) || []).slice(0, 8)) if (!n.visto) bbNuevos.add(n.fecha + '|' + n.texto);
   for (const n of ((bb && bb.novedades) || []).slice(0, 8)) {
-    const r = el('div', 'avrow ' + (bbNuevos.has(n.fecha + '|' + n.texto) ? 'nw' : 'old')); r.append(el('span', 'd', n.fecha.replace(/ de 20\d\d/, '').replace(' de ', ' ')), el('span', null, `${n.sigla} · ${n.texto}`)); r.onclick = () => n.href && window.brain.external(n.href); box.append(r);
+    const r = el('div', 'avrow ' + (bbNuevos.has(n.fecha + '|' + n.texto) ? 'nw' : 'old')); r.append(el('span', 'd', n.fecha.replace(/ de 20\d\d/, '').replace(' de ', ' ')), el('span', null, `${n.sigla} · ${n.texto}`)); r.onclick = () => n.href && window.brain.external(n.href); if (n.href) pulsable(r, 'link'); box.append(r);
   }
   doc.append(box); if (ing) doc.append(ingPanel()); doc.scrollTop = keep; { const ib2 = doc.querySelector('#ing .ibody'); if (ib2 && keepIb) ib2.scrollTop = keepIb; }   // la lista de la ingesta tiene su propio scroll
   // al verlos se dan por vistos: la campana se apaga hasta que haya algo nuevo (sin recargar la pantalla, para no perder el resaltado)
@@ -413,6 +423,9 @@ function drawDash() {
       const sm = el('small', i.vencida ? 'v' : null, `${fdate(i.fecha)}${i.hora ? ' ' + i.hora : ''}${i.notaTexto ? ' · nota ' + i.notaTexto : ''}${i.vencida ? ' · vencida' : ''}`); c.append(sm); c.title = i.fuente; c.draggable = true;
       c.ondragstart = (e) => { e.dataTransfer.setData('application/x-brain-card', JSON.stringify({ sigla: i.sigla, titulo: i.titulo, fecha: i.fecha, fuente: i.fuente, col: i.col })); e.dataTransfer.effectAllowed = 'move'; c.classList.add('drag'); };
       c.ondragend = () => c.classList.remove('drag');
+      const mv = el('select', 'kc-mv'); mv.setAttribute('aria-label', `Mover «${i.titulo}» a otra columna`); mv.draggable = false;   // con teclado (o sin arrastrar): «Mover a…»
+      mv.append(Object.assign(el('option', null, 'Mover a…'), { value: '' }), ...COLS.filter(([k]) => k !== col).map(([k, nm]) => Object.assign(el('option', null, nm), { value: k })));
+      mv.onchange = () => { const k = mv.value; mv.value = ''; if (k) moveCard({ sigla: i.sigla, titulo: i.titulo, fecha: i.fecha, fuente: i.fuente, col: i.col }, k); }; c.append(mv);
       cm.append(c);
     }
     cm.ondragover = (e) => { if (e.dataTransfer.types.includes('application/x-brain-card')) { e.preventDefault(); cm.classList.add('over'); } };
@@ -835,7 +848,7 @@ function drawMensajes() {
       const r = el('div', 'msg-row' + (v.leido ? '' : ' nw')), top = el('div', 'msg-top');
       top.append(el('b', null, v.remitente || '(sin remitente)'), el('span', null, fechaMsg(v.fecha)), el('span', 't', v.aTodos ? 'Para: todos los miembros del curso' : 'Mensaje directo'));
       if (v.total > 1) top.append(el('span', 't', `${v.total} mensajes en la conversación`));
-      r.append(top, el('div', 'msg-txt', v.texto || '(sin texto)')); r.title = v.leido ? 'Ver la conversación completa' : 'Ver la conversación completa (Blackboard la marcará como leída, igual que si la abres allí)'; r.onclick = () => abrirHilo(c, v); sec.append(r);
+      r.append(top, el('div', 'msg-txt', v.texto || '(sin texto)')); r.title = v.leido ? 'Ver la conversación completa' : 'Ver la conversación completa (Blackboard la marcará como leída, igual que si la abres allí)'; r.onclick = () => abrirHilo(c, v); sec.append(pulsable(r));
     }
     if (c.hayMas) sec.append(el('div', 'dsub', 'Hay más conversaciones en Blackboard que no se han descargado.'));
     if (c.sinRespuesta) sec.append(el('div', 'dsub', 'Blackboard no respondió en la última lectura: se muestra lo guardado.'));
@@ -1206,7 +1219,7 @@ const lsGet = (k) => { try { return localStorage.getItem(k) || ''; } catch { ret
 const iaOllama = () => !!(iaEst && iaEst.ollama && iaEst.ollama.ok), iaGemini = () => !!(iaEst && iaEst.gemini && iaEst.gemini.clave);
 const iaProveedores = () => [...(iaGemini() ? [['gemini', 'Gemini (nube de Google)']] : []), ...(iaOllama() ? [['ollama', 'Ollama (local)']] : [])];
 const iaMd = (t) => DOMPurify.sanitize(marked.parse(t, { gfm: true }), { FORBID_TAGS: ['a', 'img', 'style', 'form', 'input', 'button'], FORBID_ATTR: ['style', 'href', 'src'] });   // lo que escribe un modelo no es de fiar: sin enlaces ni imágenes
-function iaTrozo(m) { if (!m || m.id !== iaId || !rsIA) return; rsIA.txt += m.txt; if (view === 'preguntar') pintaIA(); }
+function iaTrozo(m) { if (!m || m.id !== iaId || !rsIA) return; rsIA.txt += m.txt; if (view !== 'preguntar') return; const c = $('#ia-vivo'); if (c) c.textContent = rsIA.txt; else pintaIA(); }   // mientras llega la respuesta solo cambia el texto: la barra (y «⏹ Detener») no se rehace
 function showPreguntar(push = true) {
   view = 'preguntar'; current = null;
   if (push && hist[hp] !== '@preguntar') { hist = hist.slice(0, hp + 1); hist.push('@preguntar'); hp = hist.length - 1; }
@@ -1268,7 +1281,7 @@ function pintaIA() {
   const burbuja = (x, ultima) => {
     const bu = el('div', 'ia-b a' + (x.err ? ' err' : '')), c = el('div', 'ia-t' + (x.busy || x.err ? '' : ' md'));
     if (x.q && !ultima) bu.append(el('div', 'ia-q', '❓ ' + x.q));
-    if (x.err || x.busy) c.textContent = x.txt || (x.busy ? 'Pensando con tus apuntes…' : ''); else c.innerHTML = iaMd(x.txt); bu.append(c);
+    if (x.busy) c.id = 'ia-vivo'; if (x.err || x.busy) c.textContent = x.txt || (x.busy ? 'Pensando con tus apuntes…' : ''); else c.innerHTML = iaMd(x.txt); bu.append(c);
     if (!x.busy && !x.err) bu.append(el('div', 'ia-f', `Redactado por ${x.prov === 'gemini' ? 'Gemini (Google)' : 'un modelo local'} a partir de los fragmentos de apuntes: contrasta lo importante con el apunte.`));
     if (!x.busy && !x.err && x.txt && typeof botonGuardarApunte === 'function') bu.append(botonGuardarApunte({ titulo: (x.q || rsQ).slice(0, 80), cuerpo: `## Pregunta\n${x.q || rsQ}\n\n## Respuesta\n${x.txt}`, fuentes: (x.fuentes || []).map(f => f.path), sigla: rsSigla || ((x.fuentes && x.fuentes[0] && x.fuentes[0].sigla) || '').toLowerCase(), origen: x.prov === 'gemini' ? 'Gemini' : 'Ollama' }));
     return bu;

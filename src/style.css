@@ -494,3 +494,7 @@ body.foco .pdfp{top:0}
 .hbadge{font-size:11px;color:var(--mut)}
 .hdacc{margin-top:4px}.hquita{margin-left:auto;color:var(--err)}
 @container (max-width:520px){.hmcel{min-height:54px;padding:3px}.hmc{font-size:9.5px;padding:0 3px}.hmfest,.hmmk{display:none}.hmcel .hmmk{display:flex}}
+/* Accesibilidad con teclado: filas, tarjetas y apuntes pulsables (role=button/link con tabindex) con foco visible; «Mover a…» del tablero */
+[role=button][tabindex]:focus-visible,[role=link][tabindex]:focus-visible,.card[tabindex]:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.kc-mv{display:block;margin-top:6px;max-width:100%;font:inherit;font-size:11px;padding:2px 4px;border:1px solid var(--line);border-radius:6px;background:var(--hover);color:var(--fg)}
+.sim-salt{color:var(--warn,#ff9f0a)}

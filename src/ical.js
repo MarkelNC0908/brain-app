@@ -39,7 +39,7 @@ const limpia = (t) => String(t || '').replace(/^\[[^\]]*\]\s*/, '').replace(/\s+
 const cursoDe = (e) => e.curso || ((e.titulo || '').match(/^\[([^\]]+)\]/) || [])[1] || '';
 async function leer(ctx) {
   const u = String(ctx.icalUrl || '').replace(/^webcal:/i, 'https:'); if (!/^https:\/\//i.test(u) && !/^http:\/\/(127\.0\.0\.1|localhost)[:/]/i.test(u)) throw new Error('La dirección del calendario debe empezar por https:// o webcal://');   // http solo en la propia máquina (pruebas)
-  const r = await fetch(u, { redirect: 'follow' }); if (!r.ok) throw new Error(`El calendario respondió ${r.status}`);
+  const r = await fetch(u, { redirect: 'follow', signal: AbortSignal.timeout(30000) });   // sin respuesta en 30 s: error (antes podía quedarse esperando siempre) if (!r.ok) throw new Error(`El calendario respondió ${r.status}`);
   const t = await r.text(); if (!/BEGIN:VCALENDAR/i.test(t)) throw new Error('La dirección no devuelve un calendario iCal válido');
   return parseIcs(t);
 }

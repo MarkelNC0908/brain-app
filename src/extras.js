@@ -27,19 +27,19 @@ function hoyToca(redibuja) {
   box.append(el('h3', null, '📌 Hoy toca'));
   // clases de hoy
   const d = hor && hor.ok && hor.dias ? hor.dias[hoy] : null, fil = el('div', 'hoy-f');
-  if (d && d.bloques) { d.bloques.forEach((b, i) => { if (!b) return; const s = (b.sigla || '').toLowerCase(), c = el('span', 'hoy-c'); c.style.setProperty('--c', COLOR[s] || 'var(--acc)'); c.textContent = `${(hor.franjas && hor.franjas[i]) || 'Bloque ' + (i + 1)} · ${b.sigla}${b.on ? ' (online)' : ''}`; c.onclick = () => NOMBRES[s] && goSubject(s); fil.append(c); }); }
+  if (d && d.bloques) { d.bloques.forEach((b, i) => { if (!b) return; const s = (b.sigla || '').toLowerCase(), c = el('span', 'hoy-c'); c.style.setProperty('--c', COLOR[s] || 'var(--acc)'); c.textContent = `${(hor.franjas && hor.franjas[i]) || 'Bloque ' + (i + 1)} · ${b.sigla}${b.on ? ' (online)' : ''}`; c.onclick = () => NOMBRES[s] && goSubject(s); fil.append(NOMBRES[s] ? pulsable(c) : c); }); }
   else if (d && d.festivo) fil.append(el('span', 'dsub', 'Hoy: ' + d.festivo));
   else if (hor && hor.ok) fil.append(el('span', 'dsub', 'Hoy no hay clase en el horario.'));
   // actividades propias de hoy (01-Curso/actividades.md, se añaden en Horario)
-  for (const a of (hor && hor.acts ? hor.acts : []).filter(x => x.fecha === hoy)) { const c = el('span', 'hoy-c'); c.style.setProperty('--c', COLOR[(a.sigla || '').toLowerCase()] || 'var(--acc)'); c.textContent = `🗓 ${a.hora ? a.hora + ' · ' : ''}${a.sigla ? a.sigla + ' · ' : ''}${a.titulo}`; c.onclick = () => showHorario(); fil.append(c); }
+  for (const a of (hor && hor.acts ? hor.acts : []).filter(x => x.fecha === hoy)) { const c = el('span', 'hoy-c'); c.style.setProperty('--c', COLOR[(a.sigla || '').toLowerCase()] || 'var(--acc)'); c.textContent = `🗓 ${a.hora ? a.hora + ' · ' : ''}${a.sigla ? a.sigla + ' · ' : ''}${a.titulo}`; c.onclick = () => showHorario(); fil.append(pulsable(c)); }
   if (fil.childNodes.length) box.append(fil);
   // entregas y exámenes de los próximos 7 días
   const prox = (dash && dash.items ? dash.items : []).filter(i => (i.col === 'todo' || i.col === 'doing') && i.fecha && i.tipo !== 'calendario' && i.tipo !== 'tarea' && diasHasta(i.fecha) >= 0 && diasHasta(i.fecha) <= 7).sort((a, b) => a.fecha < b.fecha ? -1 : 1).slice(0, 5);
-  for (const i of prox) { const n = diasHasta(i.fecha), r = el('div', 'hoy-e' + (n <= 2 ? ' hot' : '')); r.append(el('span', 'd', n === 0 ? 'HOY' : n === 1 ? 'mañana' : `en ${n} d`), el('span', null, `${i.sigla} · ${i.titulo}`)); r.onclick = () => showAvisos(); box.append(r); }
+  for (const i of prox) { const n = diasHasta(i.fecha), r = el('div', 'hoy-e' + (n <= 2 ? ' hot' : '')); r.append(el('span', 'd', n === 0 ? 'HOY' : n === 1 ? 'mañana' : `en ${n} d`), el('span', null, `${i.sigla} · ${i.titulo}`)); r.onclick = () => showAvisos(); box.append(pulsable(r)); }
   if (dash && dash.items && !prox.length) box.append(el('div', 'dsub', 'Sin entregas ni exámenes en los próximos 7 días.'));
-  if (typeof actNueva !== 'undefined' && actNueva) { const r = el('div', 'hoy-e'); const ya = lsGet('brain-act-desc-tag') === actNueva.tag && lsGet('brain-act-desc-ruta'); r.append(el('span', 'd', '⬇'), el('span', null, ya ? `Brain ${actNueva.tag} ya está descargada: ⚙ Ajustes → Actualizaciones para instalarla.` : `Hay una versión nueva de Brain (${actNueva.tag}): ⚙ Ajustes → Actualizaciones`)); r.onclick = () => showAjustes(); box.append(r); }
-  const nd = typeof dudasPendientes === 'function' ? dudasPendientes() : 0; if (nd) { const r = el('div', 'hoy-e'); r.append(el('span', 'd', '❓'), el('span', null, `${nd} duda${nd > 1 ? 's' : ''} sin resolver`)); r.onclick = () => showDudas(); box.append(r); }
-  const exp = typeof planExamenes === 'function' ? planExamenes().find(x => diasHasta(x.fecha) <= 14) : null; if (exp) { const r = el('div', 'hoy-e'); r.append(el('span', 'd', '📅'), el('span', null, `Plan para ${exp.sigla} · ${exp.titulo.slice(0, 40)} (en ${diasHasta(exp.fecha)} d)`)); r.onclick = () => showPlan(); box.append(r); }
+  if (typeof actNueva !== 'undefined' && actNueva) { const r = el('div', 'hoy-e'); const ya = lsGet('brain-act-desc-tag') === actNueva.tag && lsGet('brain-act-desc-ruta'); r.append(el('span', 'd', '⬇'), el('span', null, ya ? `Brain ${actNueva.tag} ya está descargada: ⚙ Ajustes → Actualizaciones para instalarla.` : `Hay una versión nueva de Brain (${actNueva.tag}): ⚙ Ajustes → Actualizaciones`)); r.onclick = () => showAjustes(); box.append(pulsable(r)); }
+  const nd = typeof dudasPendientes === 'function' ? dudasPendientes() : 0; if (nd) { const r = el('div', 'hoy-e'); r.append(el('span', 'd', '❓'), el('span', null, `${nd} duda${nd > 1 ? 's' : ''} sin resolver`)); r.onclick = () => showDudas(); box.append(pulsable(r)); }
+  const exp = typeof planExamenes === 'function' ? planExamenes().find(x => diasHasta(x.fecha) <= 14) : null; if (exp) { const r = el('div', 'hoy-e'); r.append(el('span', 'd', '📅'), el('span', null, `Plan para ${exp.sigla} · ${exp.titulo.slice(0, 40)} (en ${diasHasta(exp.fecha)} d)`)); r.onclick = () => showPlan(); box.append(pulsable(r)); }
   const mh = typeof leePomo === 'function' ? leePomo().filter(z => z.fecha === hoy).reduce((a, z) => a + z.min, 0) : 0; if (mh) box.append(el('div', 'dsub', `⏱ Hoy llevas ${mh} min de estudio.`));
   // repaso espaciado pendiente
   if (typeof repasoPendientes === 'function') { const n = repasoPendientes(); if (n) { const b = el('button', 'pri', `📆 Repaso de hoy (${n} tarjetas)`); b.onclick = () => repasoHoy(); box.append(b); } }
@@ -227,15 +227,18 @@ function armaPlan(exam, apuntes, hoy) {
   if (!out.some(d => d.tareas.some(t => t.tipo === 'simulacro'))) out[out.length - 1].tareas.push({ id: `${out[out.length - 1].fecha}|simulacro`, tipo: 'simulacro', txt: 'Hacer el simulacro y repasar lo que falles' });
   return out;
 }
-let planSel = '', simAct = null;
+let planSel = '', simAct = null, planDetAbierto = false;   // simAct: simulacro en curso; si sales a otra pantalla se conserva y el plan ofrece «Continuar el simulacro»
 function showPlan(push = true) {
-  view = 'plan'; current = null; if (simAct) { clearInterval(simAct.t); simAct = null; }
+  view = 'plan'; current = null; if (simAct && simAct.t) { clearInterval(simAct.t); simAct.t = null; }
   if (push && hist[hp] !== '@plan') { hist = hist.slice(0, hp + 1); hist.push('@plan'); hp = hist.length - 1; }
   $('#crumb').textContent = 'Plan de examen'; btns(); markOn(); drawPlan(); if (!dash) loadDash();
 }
-function drawPlan() {
-  if (view !== 'plan') return; doc.replaceChildren(); const hoy = isoDe(new Date());
+// auto = repintado porque cambió el Brain: no se toca un simulacro en pantalla ni su resultado. Repintar el mismo plan (una casilla) conserva el desplazamiento
+function drawPlan(auto) {
+  if (view !== 'plan') return; if (auto === true && (doc.querySelector('#sim-t') || doc.querySelector('.pl-res'))) return;
+  const keep = doc.querySelector('.pl-top') ? doc.scrollTop : 0; doc.replaceChildren(); const hoy = isoDe(new Date());
   const head = el('div', 'dh'); head.append(el('h1', null, 'Plan de examen y simulacro')); doc.append(head);
+  if (simAct) { const r = el('div', 'sim-rep'), c = el('button', 'pri', 'Continuar el simulacro'), d = el('button', null, 'Descartar'); r.append(el('span', null, `Tienes un simulacro de ${simAct.sigla} a medias (${simAct.resp.filter(Boolean).length}/${simAct.qs.length} contestadas).`), c, d); c.onclick = () => { simPlanReloj(); pintaSim(); }; d.onclick = () => { if (simAct && simAct.t) clearInterval(simAct.t); simAct = null; drawPlan(); }; doc.append(r); }
   if (!dash) { doc.append(el('p', 'dsub', 'Calculando…')); return; }
   const exs = planExamenes(); if (!exs.length) { doc.append(el('p', 'dsub', 'No hay exámenes ni tests pendientes con fecha en tu Brain. Cuando haya uno (por ejemplo «parcial» con su fecha en una entrega), podrás montar aquí su plan.')); return; }
   const ex = exs.find(x => examKey(x) === planSel) || exs[0]; planSel = examKey(ex);
@@ -244,7 +247,7 @@ function drawPlan() {
   const S = ex.sigla.toLowerCase(), disp = notes.filter(x => sigOf(x) === S && !x.externo && x.body && x.body.length > 200), st = leePlan(), est = st[planSel] || (st[planSel] = { hechos: [], excl: [], sims: [] });
   const sel2 = disp.filter(x => !x.borrador && !est.excl.includes(x.path)).concat(disp.filter(x => x.borrador && est.excl.includes('+' + x.path)));   // los borradores sin material de clase no entran salvo que los actives
   // apuntes incluidos
-  const det = el('details', 'pl-det'), sm = el('summary', null, `Apuntes incluidos (${sel2.length} de ${disp.length})`); det.append(sm);
+  const det = el('details', 'pl-det'), sm = el('summary', null, `Apuntes incluidos (${sel2.length} de ${disp.length})`); det.append(sm); det.open = planDetAbierto; det.ontoggle = () => { planDetAbierto = det.open; };
   for (const x of disp) { const l = el('label', 'msg-chk'), cb = el('input'); cb.type = 'checkbox'; const inc = x.borrador ? est.excl.includes('+' + x.path) : !est.excl.includes(x.path); cb.checked = inc;
     cb.onchange = () => { const k = x.borrador ? '+' + x.path : x.path; est.excl = est.excl.filter(y => y !== k); if (x.borrador ? cb.checked : !cb.checked) est.excl.push(k); guardaPlan(st); drawPlan(); }; l.append(cb, document.createTextNode(' ' + short(x) + (x.borrador ? ' (borrador sin material de clase)' : ''))); det.append(l); }
   doc.append(det);
@@ -267,13 +270,19 @@ function drawPlan() {
   sim.append(el('p', 'dsub', pool.length >= 4 ? `Test cronometrado con preguntas de las ${pool.length} tarjetas de ${ex.sigla} (definiciones de tus apuntes). Sin ayudas ni respuestas hasta el final.` : `Hacen falta al menos 4 tarjetas de ${ex.sigla} (definiciones «- ${ex.sigla}, término: definición» en los apuntes) y ahora hay ${pool.length}.`));
   if (est.sims.length) sim.append(el('p', 'dsub', 'Simulacros anteriores: ' + est.sims.slice(-5).map(x => `${x.fecha.slice(5)} ${x.ok}/${x.n}`).join(' · ')));
   const b = el('button', 'pri', 'Empezar simulacro'); b.disabled = pool.length < 4; b.onclick = () => simulacro(ex.sigla, planSel); sim.append(b); doc.append(sim);
+  doc.scrollTop = keep;
 }
 function simulacro(sigla, clave) {
   if (typeof buildCards !== 'function') return; const todas = buildCards(), pool = todas.filter(c => c.sigla === sigla.toUpperCase());
   const qs = elige(pool, Math.min(20, pool.length)).map(c => pregunta(c, todas)).filter(Boolean); if (qs.length < 3) { drawPlan(); doc.append(el('div', 'dmsg err', 'No hay suficientes tarjetas para montar el simulacro.')); return; }
+  if (simAct && simAct.t) clearInterval(simAct.t);
   const seg = Math.max(300, qs.length * 45); simAct = { qs, resp: new Array(qs.length).fill(null), i: 0, fin: Date.now() + seg * 1000, sigla, clave, t: null };
-  simAct.t = setInterval(() => { if (!simAct || view !== 'plan') { clearInterval(simAct && simAct.t); return; } const r = Math.max(0, Math.ceil((simAct.fin - Date.now()) / 1000)), c = $('#sim-t'); if (c) c.textContent = `${Math.floor(r / 60)}:${String(r % 60).padStart(2, '0')}`; if (!r) terminaSim(); }, 500);
-  pintaSim();
+  simPlanReloj(); pintaSim();
+}
+// Reloj del simulacro: se para al salir del plan (el intento se conserva) y vuelve con «Continuar el simulacro»; si el tiempo se acabó mientras tanto, se entrega al volver
+function simPlanReloj() {
+  if (!simAct) return; if (simAct.t) clearInterval(simAct.t);
+  simAct.t = setInterval(() => { if (!simAct || view !== 'plan') { if (simAct) { clearInterval(simAct.t); simAct.t = null; } return; } const r = Math.max(0, Math.ceil((simAct.fin - Date.now()) / 1000)), c = $('#sim-t'); if (c) c.textContent = `${Math.floor(r / 60)}:${String(r % 60).padStart(2, '0')}`; if (!r) terminaSim(); }, 500);
 }
 function pintaSim() {
   const S = simAct; if (!S) return; doc.replaceChildren(); const q = S.qs[S.i];
@@ -285,10 +294,10 @@ function pintaSim() {
   const r = Math.max(0, Math.ceil((S.fin - Date.now()) / 1000)), c = $('#sim-t'); if (c) c.textContent = `${Math.floor(r / 60)}:${String(r % 60).padStart(2, '0')}`;
 }
 function terminaSim() {
-  const S = simAct; if (!S) return; clearInterval(S.t); simAct = null; const ok = S.qs.filter((q, i) => S.resp[i] === q.ok).length;
+  const S = simAct; if (!S) return; if (S.t) clearInterval(S.t); simAct = null; const ok = S.qs.filter((q, i) => S.resp[i] === q.ok).length;
   const st = leePlan(), est = st[S.clave] || (st[S.clave] = { hechos: [], excl: [], sims: [] }); est.sims.push({ fecha: isoDe(new Date()), ok, n: S.qs.length }); est.sims = est.sims.slice(-20); guardaPlan(st);
   if (view !== 'plan') return; doc.replaceChildren(); const pc = Math.round(ok / S.qs.length * 100);
-  const r = el('div', 'qcard'); r.append(el('div', 'qs', `${ok}/${S.qs.length} correctas (${pc} %)`), el('p', 'dsub', pc >= 50 ? 'Aprobado en el simulacro.' : 'Por debajo del 50 %: repasa lo que has fallado.')); doc.append(r);
+  const r = el('div', 'qcard pl-res'); r.append(el('div', 'qs', `${ok}/${S.qs.length} correctas (${pc} %)`), el('p', 'dsub', pc >= 50 ? 'Aprobado en el simulacro.' : 'Por debajo del 50 %: repasa lo que has fallado.')); doc.append(r);
   const mal = S.qs.map((q, i) => ({ q, r: S.resp[i] })).filter(x => x.r !== x.q.ok);
   if (mal.length) { doc.append(el('div', 'dsec', 'Para repasar')); for (const x of mal) { const row = el('div', 'avrow'); row.append(el('span', 'd', x.r ? '✗' : '—'), el('span', null, `${x.q.q.replace(/\n/g, ' ')} → ${x.q.ok}`)); doc.append(row); } }
   const a = el('div', 'acts2'), b = el('button', 'pri', 'Volver al plan'); b.onclick = () => drawPlan(); const o = el('button', null, 'Otro simulacro'); o.onclick = () => simulacro(S.sigla, S.clave); a.append(b, o); doc.append(a);
@@ -371,10 +380,11 @@ function pomoTick() {
   if (pomoResto() > 0) { actualizaPill(); return; }
   if (pomoS.fase === 'foco') { const l = leePomo(); l.push({ fecha: isoDe(new Date()), sigla: pomoS.sigla, min: pomoS.min }); guardaPomo(l); pomoS.msg = `✓ Sesión de ${pomoS.min} min terminada${pomoS.sigla ? ' · ' + pomoS.sigla.toUpperCase() : ''}`; pomoS.fase = 'fin'; pomoAviso('Sesión de estudio terminada', 'Toca descansar 5 minutos.'); }
   else { pomoS.msg = 'Descanso terminado'; pomoS.fase = 'fin'; pomoAviso('Descanso terminado', 'Cuando quieras, otra sesión.'); }
-  pintaPomo(); if (view === 'study') { try { menu(); } catch {} } if (view === 'notes' && !current) hoyToca(true);
+  pintaPomo(); if (view === 'study' && (typeof S === 'undefined' || !S)) { try { menu(); } catch {} }   // con un test o unas flashcards en marcha no se repinta el menú (se perdería la partida) if (view === 'notes' && !current) hoyToca(true);
 }
 function pomoAviso(t, c) { try { if (typeof Notification !== 'undefined') { const n = () => new Notification(t, { body: c, silent: false }); if (Notification.permission === 'granted') n(); else if (Notification.permission !== 'denied') Notification.requestPermission().then(p => p === 'granted' && n()); } } catch {} }
-function actualizaPill() { const p = $('#pomo-pill'); if (!p) return; p.textContent = pomoS.fase === 'foco' || pomoS.fase === 'descanso' ? `${pomoS.fase === 'foco' ? '⏱' : '☕'} ${pomoFmt(pomoResto())}${pomoS.pausa ? ' ⏸' : ''}` : pomoS.fase === 'fin' ? '✓' : '⏱'; p.classList.toggle('run', pomoS.fase === 'foco' || pomoS.fase === 'descanso'); }
+function actualizaPill() { const t = document.querySelector('#pomo .pomo-t'); if (t && (pomoS.fase === 'foco' || pomoS.fase === 'descanso')) t.textContent = pomoFmt(pomoResto());   // el reloj grande del panel abierto también avanza
+  const p = $('#pomo-pill'); if (!p) return; p.textContent = pomoS.fase === 'foco' || pomoS.fase === 'descanso' ? `${pomoS.fase === 'foco' ? '⏱' : '☕'} ${pomoFmt(pomoResto())}${pomoS.pausa ? ' ⏸' : ''}` : pomoS.fase === 'fin' ? '✓' : '⏱'; p.classList.toggle('run', pomoS.fase === 'foco' || pomoS.fase === 'descanso'); }
 let pomoAbierto = false;
 function pintaPomo() {
   let w = $('#pomo'); if (!w) { w = el('div', 'pomo'); w.id = 'pomo'; document.body.append(w); }

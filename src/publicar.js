@@ -15,10 +15,12 @@ const PATHSPECS = [
 function parseEstado(raw, sospecha = () => false) {
   const partes = String(raw || '').split('\0').filter(Boolean), files = [];
   for (let i = 0; i < partes.length; i++) {
-    const st = partes[i].slice(0, 2).trim(), f = partes[i].slice(3);
+    const xy = partes[i].slice(0, 2), st = xy.trim(), f = partes[i].slice(3);
     if (/^[RC]/.test(st)) i++;               // entrada extra con el nombre antiguo
     let warn = false; try { warn = !!sospecha(f); } catch {}
-    files.push({ path: f, status: st === '??' ? 'nuevo' : st === 'D' ? 'borrado' : 'modificado', warn });
+    // Cualquier D cuenta como borrado: « D», «D », «MD»/«AD»/«RD» (cambiado en el índice y borrado después) y «DU»/«UD»/«DD» (conflicto
+    // con un lado borrado). Antes solo «D» y un «MD» se subía como modificado, con lo que `git add` publicaba el borrado sin preguntar.
+    files.push({ path: f, status: st === '??' ? 'nuevo' : /D/.test(xy) ? 'borrado' : 'modificado', warn });
   }
   return files;
 }

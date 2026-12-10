@@ -99,7 +99,7 @@ function iniTarjetas() {
   if (!dash) tarjeta('dashboard', 'Entregas', '…', 'Calculando');
   const r = rachaEstudio(); tarjeta('estudiar', 'Racha de estudio', `${r.racha} día${r.racha === 1 ? '' : 's'}`, r.racha ? (r.hoy ? '¡Hoy ya cuenta!' : 'Estudia hoy para no perderla') : 'Abre un apunte o haz un test para empezarla', () => (typeof showStudy === 'function' ? showStudy() : null));
   if (typeof simLee === 'function') { const stS = simLee(), vivos = typeof simVivos === 'function' && typeof simBancos === 'function' ? new Set(simVivos(stS, simBancos()).map(([id]) => id)) : null, pf = simPendientes(stS, hoy).filter(([id]) => !vivos || vivos.has(id)).length;   // sin fallos huérfanos (banco renombrado o pregunta editada)
-    if (pf) tarjeta('simulacros', 'Repasar fallos', `${pf} pregunta${pf > 1 ? 's' : ''}`, 'De tus simulacros, para hoy', () => { showSimulacros(); recursosCarga(true).then(() => { if (view === 'simulacros') simEmpieza(null, 'repaso'); }); }); }
+    if (pf) tarjeta('simulacros', 'Repasar fallos', `${pf} pregunta${pf > 1 ? 's' : ''}`, 'De tus simulacros, para hoy', () => { showSimulacros(); recursosCarga(true).then(() => { if (view === 'simulacros' && !(typeof SIMA !== 'undefined' && SIMA && !SIMA.enviado)) simEmpieza(null, 'repaso'); /* con un intento a medias se queda la lista con «Continuar el simulacro» */ }); }); }
   const u = lecLee('brain-ultimo', null), nu = u && byPath.get(u.path);
   if (nu) tarjeta('libro', 'Sigue donde lo dejaste', short(nu), (NOMBRES[sigOf(nu)] || sigOf(nu)) + (u.t ? ' · ' + new Date(u.t).toLocaleDateString('es-ES', { day: 'numeric', month: 'short' }) : ''), () => go(nu.path));
 }

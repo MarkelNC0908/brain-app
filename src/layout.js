@@ -78,4 +78,18 @@ function carpetaIO(vault) {
     },
   };
 }
-module.exports = { TEXTO, EXTERNO, esBrain, esDir, slug, asignaturasDirs, dirAsignatura, dirEntrada, archivos, carpetaIO };
+// Cabecera YAML sencilla (clave: valor por línea) de un apunte o una ficha. Sin BOM (Bloc de notas de Windows lo pone y la cabecera no se veía)
+// y sin comentarios « # …» fuera de comillas: title: "C# avanzado" # nota → C# avanzado
+const valorYaml = (v) => {
+  v = String(v).trim(); const q = v.match(/^(["'])(.*?)\1\s*(?:#.*)?$/);
+  return q ? q[2] : v.replace(/(^|\s+)#.*$/, '').replace(/^["']|["']$/g, '').trim();
+};
+function parseFrontmatter(txt) {
+  txt = String(txt).replace(/^\uFEFF/, '');
+  const m = txt.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
+  if (!m) return { meta: {}, body: txt };
+  const meta = {};
+  for (const l of m[1].split(/\r?\n/)) { const kv = l.match(/^([\w-]+):\s*(.*)$/); if (kv) meta[kv[1]] = valorYaml(kv[2]); }
+  return { meta, body: txt.slice(m[0].length) };
+}
+module.exports = { parseFrontmatter, valorYaml, TEXTO, EXTERNO, esBrain, esDir, slug, asignaturasDirs, dirAsignatura, dirEntrada, archivos, carpetaIO };

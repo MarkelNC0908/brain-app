@@ -114,7 +114,7 @@ for i in $(seq 1 240); do kill -0 "$PID" 2>/dev/null || break; sleep 0.5; done
 if kill -0 "$PID" 2>/dev/null; then log "la app no se cerró: no se instala"; exit 1; fi
 BACKUP="\${DEST}.anterior"
 rm -rf "$BACKUP"
-if ! mv "$DEST" "$BACKUP"; then log "no se pudo apartar la versión anterior"; exit 1; fi
+if ! mv "$DEST" "$BACKUP"; then log "no se pudo apartar la versión anterior"; if [ "$RELANZAR" = "1" ]; then nohup "$DEST/Brain" >/dev/null 2>&1 & fi; exit 1; fi
 if cp -a "$NEW" "$DEST" && [ -x "$DEST/Brain" ]; then
   rm -rf "$BACKUP" "$STAGE"; log "versión nueva instalada"
 else
@@ -181,6 +181,19 @@ if "%RELANZAR%"=="1" start "" "%DEST%\\Brain.exe"
 exit /b 0
 `;
 const scriptDe = (plat) => (plat === 'darwin' ? { nombre: 'instalar.sh', texto: SCRIPT_MAC } : plat === 'win32' ? { nombre: 'instalar.cmd', texto: SCRIPT_WIN } : { nombre: 'instalar.sh', texto: SCRIPT_LINUX });
+// ¿Se puede escribir en la carpeta? Se crea y se borra un fichero de verdad: en Windows accessSync(W_OK) solo mira el atributo
+// de solo lectura y daba «sí» en Program Files
+function puedeEscribir(dir) {
+  const f = path.join(dir, '.brain-permiso-' + crypto.randomBytes(4).toString('hex'));
+  try { fs.writeFileSync(f, '', { flag: 'wx' }); } catch { return false; }
+  try { fs.unlinkSync(f); } catch {}
+  return true;
+}
+// Entradas del destino que no están en el nivel superior de la app nueva (en Windows sin distinguir mayúsculas)
+function entradasAjenas(plat, dest, nueva) {
+  const k = (n) => (plat === 'win32' ? n.toLowerCase() : n), propias = new Set(fs.readdirSync(nueva).map(k));
+  return fs.readdirSync(dest).filter(n => !propias.has(k(n)));
+}
 // zip: ruta del .zip descargado; esperada: versión que debe traer ('1.0.15'); exe: process.execPath. Devuelve { ok, stage, nueva, dest, script } o { ok:false, msg }
 async function preparar({ plat, arch, zip, esperada, exe, empaquetada, temp, log }) {
   const anota = typeof log === 'function' ? (m) => { try { log(m); } catch {} } : () => {};
@@ -188,7 +201,7 @@ async function preparar({ plat, arch, zip, esperada, exe, empaquetada, temp, log
   if (!zipDeSistema(plat, arch)) return { ok: false, msg: 'No hay versión descargable para este sistema.' };
   const nombre = path.basename(String(zip)), m = nombre.match(ZIP_RE); if (!m || m[1] !== zipDeSistema(plat, arch) || !fs.existsSync(zip)) return { ok: false, msg: 'El fichero descargado no es el de este sistema.' };
   const dest = carpetaApp(plat, exe); if (!dest || !fs.existsSync(dest)) return { ok: false, msg: 'No encuentro dónde está instalada la aplicación.' };
-  try { fs.accessSync(path.dirname(dest), fs.constants.W_OK); } catch { return { ok: false, msg: `No tengo permiso para escribir en ${path.dirname(dest)}. Instálala a mano o muévela a una carpeta tuya.` }; }
+  if (!puedeEscribir(path.dirname(dest))) return { ok: false, msg: `No tengo permiso para escribir en ${path.dirname(dest)}. Instálala a mano o muévela a una carpeta tuya.` };
   const stage = path.join(temp || os.tmpdir(), 'brain-upd-' + crypto.randomBytes(5).toString('hex'));
   // Ningún paso puede lanzar: si algo falla se devuelve el motivo real y la limpieza de la carpeta temporal nunca lo tapa
   const fallo = (msg) => { if (!quita(stage)) anota(`no se pudo borrar ${stage}; se borrará al arrancar la app`); anota(msg); return { ok: false, msg }; };
@@ -198,6 +211,9 @@ async function preparar({ plat, arch, zip, esperada, exe, empaquetada, temp, log
   anota(`extraído con ${ex.con}`);
   let nueva = ''; try { nueva = localizaNueva(plat, ex.dir); } catch (e) { return fallo('Al buscar la aplicación en el .zip: ' + limpiaErr(e && e.message || e)); }
   if (!nueva) return fallo('El .zip no contiene la aplicación esperada.');
+  // Windows y Linux: el destino es la carpeta del ejecutable y el script la aparta y la borra entera. Si tiene algo que no trae la app nueva
+  // (p. ej. Brain.exe suelto en Descargas o en el Escritorio), no es una carpeta solo de la app: no se toca
+  if (plat !== 'darwin') { let ajenas; try { ajenas = entradasAjenas(plat, dest, nueva); } catch (e) { return fallo('Al revisar la carpeta de la app: ' + limpiaErr(e && e.message || e)); } if (ajenas.length) return fallo(`La carpeta ${dest} tiene cosas que no son de la app (${ajenas.slice(0, 3).join(', ')}${ajenas.length > 3 ? '…' : ''}): no la sustituyo para no borrarlas. Instala la versión nueva a mano o pon la app en una carpeta solo para ella.`); }
   if (esperada) {
     let v = ''; try { v = await versionApp(plat, nueva); } catch (e) { return fallo('Al leer la versión del .zip: ' + limpiaErr(e && e.message || e)); }
     if (v !== String(esperada).replace(/^v/i, '')) return fallo(`La versión del .zip (${v || '?'}) no es la esperada (${esperada}).`);
@@ -229,4 +245,4 @@ function limpiaRestos(temp, excepto = [], margenMs = 10 * 60 * 1000) {
   const dir = temp || os.tmpdir(), fuera = new Set((excepto || []).map(x => path.resolve(x)));
   try { for (const n of fs.readdirSync(dir)) { if (!/^brain-upd-[0-9a-f]{10}$/.test(n)) continue; const f = path.join(dir, n); if (fuera.has(path.resolve(f))) continue; try { if (Date.now() - fs.statSync(f).mtimeMs > margenMs) quita(f); } catch {} } } catch {}
 }
-module.exports = { _quita: quita, comandoLanzar, _leeDeAsar: leeDeAsar, _comandosExtraer: comandosExtraer, _extraer: extraer, carpetaApp, zipDeSistema, preparar, lanzar, limpiaRestos, scriptDe, ZIP_RE, _versionApp: versionApp, _localizaNueva: localizaNueva };
+module.exports = { _quita: quita, _entradasAjenas: entradasAjenas, _puedeEscribir: puedeEscribir, comandoLanzar, _leeDeAsar: leeDeAsar, _comandosExtraer: comandosExtraer, _extraer: extraer, carpetaApp, zipDeSistema, preparar, lanzar, limpiaRestos, scriptDe, ZIP_RE, _versionApp: versionApp, _localizaNueva: localizaNueva };

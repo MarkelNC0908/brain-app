@@ -26,8 +26,11 @@ function esGris(fill) {
   return !!a.indexed && ['22', '23', '55'].includes(a.indexed);   // grises de la paleta antigua de Excel
 }
 
+const MAX_XML = 50 * 1024 * 1024;
+const tamDescomprimido = (f) => { const d = f && f._data; return d && Number.isFinite(d.uncompressedSize) ? d.uncompressedSize : 0; };
 async function leerLibro(buf) {
-  const zip = await JSZip.loadAsync(buf), lee = async (p) => { const f = zip.file(p); return f ? f.async('string') : ''; };
+  // cada XML se lee entero en memoria: un .xlsx de 30 MB puede descomprimir a gigas (bomba zip). JSZip guarda el tamaño declarado en _data
+  const zip = await JSZip.loadAsync(buf), lee = async (p) => { const f = zip.file(p); if (!f) return ''; if (tamDescomprimido(f) > MAX_XML) throw new Error(`«${p}» ocupa más de 50 MB descomprimido: no parece un calendario`); return f.async('string'); };
   const wb = await lee('xl/workbook.xml'); if (!wb) throw new Error('El archivo no es un libro de Excel (.xlsx)');
   const rels = {}; for (const m of (await lee('xl/_rels/workbook.xml.rels')).matchAll(/<Relationship\s([^>]*?)\/?>/g)) { const a = attrs(m[1]); rels[a.Id] = a.Target; }
   const ss = [...(await lee('xl/sharedStrings.xml')).matchAll(/<si>([\s\S]*?)<\/si>/g)].map(m => textoSi(m[1]));
@@ -213,19 +216,32 @@ function lineaActividad(a) {
   return `- ${a.fecha}${a.hora ? ' ' + a.hora.padStart(5, '0') : ''} · ${sigla ? sigla.toUpperCase() + ' · ' : ''}${titulo} [verificado]`;
 }
 // accion: 'nueva' (a), 'borrar' (raw = línea exacta), 'editar' (raw + a)
+// Conserva los saltos de línea del fichero (CRLF si se editó en Windows). Solo se borran o editan líneas que son actividades (RE_ACT)
 function cambiaActividades(md, accion, raw, a) {
+  const nl = /\r\n/.test(String(md || '')) ? '\r\n' : '\n';
   let lineas = String(md || '').split(/\r?\n/); if (!String(md || '').trim()) lineas = CABECERA_ACT.split('\n');
-  if (accion === 'nueva') { while (lineas.length && lineas[lineas.length - 1] === '') lineas.pop(); lineas.push(lineaActividad(a), ''); return lineas.join('\n'); }
+  if (accion === 'nueva') { while (lineas.length && lineas[lineas.length - 1] === '') lineas.pop(); lineas.push(lineaActividad(a), ''); return lineas.join(nl); }
+  if (accion !== 'borrar' && accion !== 'editar') throw new Error('Acción no válida');
+  raw = String(raw || '').replace(/\r$/, ''); if (!RE_ACT.test(raw)) throw new Error('No se encontró la actividad');
   const i = lineas.indexOf(raw); if (i < 0) throw new Error('La actividad ya no está en el archivo (¿se cambió fuera de la app?)');
-  if (accion === 'borrar') lineas.splice(i, 1); else if (accion === 'editar') lineas[i] = lineaActividad(a); else throw new Error('Acción no válida');
-  return lineas.join('\n');
+  if (accion === 'borrar') lineas.splice(i, 1); else lineas[i] = lineaActividad(a);
+  return lineas.join(nl);
 }
 
 // ---------- Ficheros del Brain ----------
 const DIR = '01-Curso';
 // El calendario que lee la pantalla Horario: el primer calendario*.md de 01-Curso
 function archivoCalendario(vault) { const d = path.join(vault, DIR); try { return fs.readdirSync(d).filter(f => /^calendario[^/\\]*\.md$/i.test(f)).sort()[0] || null; } catch { return null; } }
-function escribe(abs, txt) { fs.mkdirSync(path.dirname(abs), { recursive: true }); const tmp = abs + '.tmp-' + process.pid; fs.writeFileSync(tmp, txt, 'utf8'); fs.renameSync(tmp, abs); }
+// Escritura atómica (temporal + renombrar). En Windows rename falla un momento con EPERM/EBUSY/EACCES si el antivirus, el indexador
+// u Obsidian tienen el fichero abierto: se reintenta; si no se consigue, se borra el temporal (no queda basura en 01-Curso)
+const pausa = (ms) => { const fin = Date.now() + ms; while (Date.now() < fin) { /* espera */ } };
+function escribe(abs, txt, renombra = fs.renameSync) {
+  fs.mkdirSync(path.dirname(abs), { recursive: true }); const tmp = abs + '.tmp-' + process.pid;
+  try {
+    fs.writeFileSync(tmp, txt, 'utf8');
+    for (let i = 0; ; i++) { try { renombra(tmp, abs); return; } catch (e) { if (i < 8 && ['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) { pausa(25 * (i + 1)); continue; } throw e; } }
+  } catch (e) { try { fs.unlinkSync(tmp); } catch {} throw e; }
+}
 const leeSi = (abs) => { try { return fs.readFileSync(abs, 'utf8'); } catch { return ''; } };
 
 module.exports = { leerLibro, semanasDeHoja, resumenHojas, sugerirSigla, aMarkdown, configPrevia, celdasDe, diferencias, cambiaDia, esDiaExtra, parseActividades, cambiaActividades, lineaActividad, celdaClase, archivoCalendario, escribe, leeSi, DIR };

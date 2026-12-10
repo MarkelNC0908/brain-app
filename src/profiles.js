@@ -11,7 +11,8 @@ const { escribeJSON, leeJSONInfo } = require('./jsonseguro');
 const file = () => path.join(app.getPath('userData'), 'profiles.json');
 let db = { profiles: [], last: null };
 
-const hashPin = (pin, salt) => crypto.scryptSync(String(pin), salt, 32).toString('hex');
+// scrypt asíncrono (no congela la app mientras calcula) con los mismos parámetros por defecto que scryptSync: los hashes guardados siguen valiendo
+const hashPin = (pin, salt) => new Promise((res, rej) => crypto.scrypt(String(pin), salt, 32, (err, k) => (err ? rej(err) : res(k.toString('hex')))));
 // Escritura atómica (temporal + renombrar) y solo legible por el usuario: un cierre a medias ya no deja profiles.json roto
 let pendienteCopia = false;   // el fichero estaba dañado y no se pudo apartar una copia: se intenta antes de escribir encima
 const guardar = () => {
@@ -22,7 +23,9 @@ const guardar = () => {
 };
 const TIPOS = { blackboard: 'Blackboard', moodle: 'Moodle', canvas: 'Canvas', ical: 'Calendario iCal' };
 const tipoDe = (p) => (TIPOS[p.lms] ? p.lms : 'blackboard');   // los perfiles anteriores a esta versión son de Blackboard
-const vista = (p) => ({ id: p.id, name: p.name, vault: p.vault, campusUrl: p.campusUrl || '', dashboardUrl: p.dashboardUrl || '', hasPin: !!p.pin, lms: tipoDe(p), lmsNombre: TIPOS[tipoDe(p)], icalUrl: p.icalUrl || '', modo: tieneBrain(p.vault) ? 'brain' : 'carpeta' });
+// La dirección iCal es secreta: no va en la lista de la pantalla de perfiles (la ve cualquiera antes del PIN); solo en el perfil activo (vistaActiva)
+const vista = (p) => ({ id: p.id, name: p.name, vault: p.vault, campusUrl: p.campusUrl || '', dashboardUrl: p.dashboardUrl || '', hasPin: !!p.pin, lms: tipoDe(p), lmsNombre: TIPOS[tipoDe(p)], icalGuardada: !!p.icalUrl, modo: tieneBrain(p.vault) ? 'brain' : 'carpeta' });
+const vistaActiva = (p) => ({ ...vista(p), icalUrl: p.icalUrl || '' });
 const esDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
 const tieneBrain = (p) => esDir(path.join(p, '02-Asignaturas'));
 // ¿Dos rutas son la misma carpeta? Sigue enlaces (realpath) y, en Windows y macOS (sistemas de ficheros sin distinguir mayúsculas), compara en minúsculas
@@ -76,29 +79,32 @@ function validar(d, idActual) {
   if (lms === 'ical' && !icalUrl) throw new Error('Indica la dirección de tu calendario iCal');
   return { name, vault, lms, icalUrl, campusUrl: lms === 'ical' ? '' : limpiaCampus(d.campusUrl, lms === 'moodle'), dashboardUrl: limpiaWeb(d.dashboardUrl) };
 }
-function pinNuevo(pin) { if (pin == null || pin === '') return null; if (!/^\d{4,12}$/.test(String(pin))) throw new Error('El PIN debe tener entre 4 y 12 números'); const salt = crypto.randomBytes(16).toString('hex'); return { salt, hash: hashPin(pin, salt) }; }
-function pinOk(p, pin) {
+async function pinNuevo(pin) { if (pin == null || pin === '') return null; if (!/^\d{4,12}$/.test(String(pin))) throw new Error('El PIN debe tener entre 4 y 12 números'); const salt = crypto.randomBytes(16).toString('hex'); return { salt, hash: await hashPin(pin, salt) }; }
+async function pinOk(p, pin) {
   if (!p.pin) return true; if (!pin) return false;
-  const a = Buffer.from(hashPin(pin, p.pin.salt), 'hex'), b = Buffer.from(p.pin.hash, 'hex'); return a.length === b.length && crypto.timingSafeEqual(a, b);
+  const a = Buffer.from(await hashPin(pin, p.pin.salt), 'hex'), b = Buffer.from(p.pin.hash, 'hex'); return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
-function crear(d) {
-  const v = validar(d, null), p = { id: crypto.randomBytes(6).toString('hex'), ...v, pin: pinNuevo(d.pin), created: new Date().toISOString() };
+async function crear(d) {
+  const v = validar(d, null), p = { id: crypto.randomBytes(6).toString('hex'), ...v, pin: await pinNuevo(d.pin), created: new Date().toISOString() };
   db.profiles.push(p); guardar(); return p;
 }
 // Edición: si el perfil tiene PIN hace falta el actual para guardar cualquier cambio. pin === undefined → no se toca; '' → se quita.
-function editar(id, d, pinActual) {
+// La lista de perfiles ya no trae la dirección iCal: si el campo llega vacío y el perfil sigue siendo iCal, se conserva la guardada
+async function editar(id, d, pinActual) {
   const p = buscar(id); if (!p) throw new Error('Perfil no encontrado');
-  if (p.pin && !pinOk(p, pinActual)) throw new Error('PIN actual incorrecto');   // con PIN, cualquier cambio exige conocerlo
-  Object.assign(p, validar(d, id)); if (d.pin !== undefined) p.pin = pinNuevo(d.pin);
+  if (p.pin && !(await pinOk(p, pinActual))) throw new Error('PIN actual incorrecto');   // con PIN, cualquier cambio exige conocerlo
+  if (d.lms === 'ical' && !String(d.icalUrl || '').trim() && p.icalUrl) d = { ...d, icalUrl: p.icalUrl };
+  const v = validar(d, id), pin = d.pin !== undefined ? await pinNuevo(d.pin) : p.pin;
+  Object.assign(p, v); p.pin = pin;
   guardar(); return p;
 }
-function borrar(id, pin) {
+async function borrar(id, pin) {
   const p = buscar(id); if (!p) throw new Error('Perfil no encontrado');
-  if (!pinOk(p, pin)) throw new Error('PIN incorrecto');
+  if (!(await pinOk(p, pin))) throw new Error('PIN incorrecto');
   db.profiles = db.profiles.filter(x => x.id !== id); if (db.last === id) db.last = null; guardar();
   for (const f of Object.values(datos(p))) if (f.endsWith('.json')) { try { fs.unlinkSync(f); } catch {} }   // solo estado de la app: la carpeta del Brain NUNCA se toca
   return p;
 }
 const lista = () => db.profiles.map(vista);
 const marcarUltimo = (id) => { db.last = id; guardar(); };
-module.exports = { mismaCarpeta, _clavePath: clavePath, _esPaginaDeLogin: (u) => esPaginaDeLogin(new URL(u)), TIPOS, tipoDe, cargar, lista, buscar, datos, crear, editar, borrar, pinOk, marcarUltimo, vista, tieneBrain, esDir, ultimo: () => db.last };
+module.exports = { mismaCarpeta, _clavePath: clavePath, _esPaginaDeLogin: (u) => esPaginaDeLogin(new URL(u)), TIPOS, tipoDe, cargar, lista, buscar, datos, crear, editar, borrar, pinOk, marcarUltimo, vista, vistaActiva, tieneBrain, esDir, ultimo: () => db.last };

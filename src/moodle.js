@@ -160,8 +160,10 @@ module.exports = {
     } else {
       r = await api.fetch(`/mod/resource/view.php?id=${f.contentId}`, { signal });
       if ((r.headers.get('content-type') || '').includes('text/html')) {   // a veces Moodle enseña una página con el enlace al fichero
-        const m = (await r.text()).match(/href="([^"]*pluginfile\.php[^"]*)"/); if (!m) throw new Error('Moodle no ofreció el fichero');
-        r = await api.fetch(entidades(m[1]), { signal });
+        if (/\/login\/(index\.php)?(\?|$)/.test(r.url || '')) throw new NeedLogin('login');
+        // solo el fichero del recurso (área mod_resource/content) y del propio campus: el primer pluginfile de la página puede ser el favicon o el logo
+        const m = ficherosDePagina(await r.text(), 'mod_resource/content', ctx.campus || api.campus)[0]; if (!m) throw new Error('Moodle no ofreció el fichero');
+        r = await api.fetch(m.url, { signal });
       }
     }
     if (/\/login\/(index\.php)?(\?|$)/.test(r.url || '')) throw new NeedLogin('login');

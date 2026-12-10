@@ -47,13 +47,20 @@ const nombre = (s) => {
 const siglaDe = (curso) => { const s = siglaDeCurso(curso || '', cfg.asignaturas ? cfg.asignaturas() : []); return s ? s.toUpperCase() : (String(curso || '').replace(/\([^)]*\)/g, '').trim().slice(0, 14) || '·'); };
 
 // ---- Captura de las respuestas de la página (protocolo de depuración de la ventana oculta) ----
+// También anota las peticiones POST que crean mensajes o conversaciones (envíos) con su código de respuesta: así se sabe si Blackboard aceptó un envío.
+const RE_ENVIO = /\/learn\/api\/(v1|public\/v1)\/courses\/[^/?]+\/(conversations|messages)(\/[^/?]+\/messages)?\/?(\?|$)/;
 function observar(win) {
-  const dbg = win.webContents.debugger, vistas = new Map(), hechas = [];
+  const dbg = win.webContents.debugger, vistas = new Map(), hechas = [], posts = new Map(), envios = [];
   try { dbg.attach('1.3'); } catch {}
   dbg.sendCommand('Network.enable').catch(() => {});
   dbg.on('message', async (_e, method, p) => {
     try {
-      if (method === 'Network.responseReceived') {
+      if (method === 'Network.requestWillBeSent') {
+        const q = p.request || {};
+        if (/^POST$/i.test(q.method || '') && String(q.url || '').startsWith(cfg.campus + '/learn/api/') && RE_ENVIO.test(q.url)) posts.set(p.requestId, q.url);
+      } else if (method === 'Network.loadingFailed' && posts.has(p.requestId)) { envios.push({ url: posts.get(p.requestId), status: 0 }); posts.delete(p.requestId); }
+      else if (method === 'Network.responseReceived') {
+        if (posts.has(p.requestId)) { envios.push({ url: posts.get(p.requestId), status: p.response.status }); posts.delete(p.requestId); }
         const u = p.response.url;
         if (u.startsWith(cfg.campus + '/learn/api/v1/') && /\/(messages\/summary|conversations(\/[^/?]+\/(messages|participants))?)(\?|$)/.test(u)) vistas.set(p.requestId, { url: u, status: p.response.status });
       } else if (method === 'Network.loadingFinished' && vistas.has(p.requestId)) {
@@ -73,6 +80,7 @@ function observar(win) {
       }
       return null;
     },
+    envio: () => envios[envios.length - 1] || null,   // última petición de envío vista: { url, status } (status 0 = falló la red)
     soltar() { try { dbg.detach(); } catch {} },
   };
 }
@@ -257,11 +265,19 @@ async function enviar(d) {
     if (norm(e.texto) !== norm(texto)) return { ok: false, enviado: false, msg: 'El texto que muestra Blackboard no coincide con el escrito. No se ha enviado nada.' };
     if (!!e.copia !== !!d.copia) return { ok: false, enviado: false, msg: 'La opción de copia por correo no coincide. No se ha enviado nada.' };
     if (!e.enviarActivo) return { ok: false, enviado: false, msg: 'Blackboard no activa el botón Enviar. No se ha enviado nada.' };
+    // El envío solo se da por hecho si se ve la respuesta 2xx de la petición que crea el mensaje (antes bastaba con que cambiara la URL,
+    // que también cambia si Blackboard da un error o te saca de la página)
+    const ob = observar(win);
     pulsado = true;   // a partir de aquí ya puede haberse enviado
     const env = await js(win, 'window.__bbc.enviar()');
     if (!env || !env.ok) { pulsado = false; return { ok: false, enviado: false, msg: (env && env.msg) || 'No se pudo pulsar Enviar. No se ha enviado nada.' }; }
     const t0 = Date.now();
-    while (Date.now() - t0 < (cfg.esperaEnvioMs || 20000)) { if (!/\/messages\/create/.test(win.webContents.getURL())) return { ok: true, enviado: true, msg: 'Mensaje enviado' }; await dormir(500); }
+    while (Date.now() - t0 < (cfg.esperaEnvioMs || 20000)) {
+      const r = ob.envio();
+      if (r && r.status >= 200 && r.status < 300) return { ok: true, enviado: true, msg: 'Mensaje enviado' };
+      if (r) return { ok: false, enviado: 'desconocido', msg: `Blackboard respondió ${r.status ? 'HTTP ' + r.status : 'con un error de red'} al enviar. Compruébalo en Blackboard antes de volver a enviarlo.` };
+      await dormir(400);
+    }
     return { ok: false, enviado: 'desconocido', msg: 'Se pulsó Enviar pero Blackboard no confirmó el envío. Compruébalo en Blackboard antes de volver a enviarlo.' };
   } catch (err) {
     return pulsado ? { ok: false, enviado: 'desconocido', msg: 'Error durante el envío: ' + String(err.message || err).slice(0, 100) + '. Compruébalo en Blackboard antes de volver a enviarlo.' }
