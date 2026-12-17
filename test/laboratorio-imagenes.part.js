@@ -92,7 +92,7 @@ module.exports = async function ({ t, LB, cat, base, fs, path, sleep }) {
   { const eventos = [], ej3 = new LB.Ejecutor({ alComando: (e) => eventos.push(e) }); const fv = path.join(base, 'vagrant-falso2.js'); fs.writeFileSync(fv, "console.log('hola ' + process.argv.slice(2).join(' ')); if (process.argv[2] === 'mal') process.exit(3);");
     await ej3.lanza('h1', process.execPath, base, [fv, 'up']); await ej3.lanza('h1', process.execPath, base, [fv, 'mal']);
     const h = ej3.historia('h1');
-    t('el historial guarda cada orden con su resultado, duración y salida', h.length === 2 && h[0].fin && h[0].code === 0 && /vagrant-falso2\.js up --no-color/.test(h[0].cmd) && /hola up/.test(h[0].salida) && h[1].code === 3 && h[0].ms >= 0 && h[1].n > h[0].n);
+    t('el historial guarda cada orden con su resultado, duración y salida', h.length === 2 && h[0].fin && h[0].code === 0 && /vagrant-falso2\.js"? up --no-color/.test(h[0].cmd) && /hola up/.test(h[0].salida) && h[1].code === 3 && h[0].ms >= 0 && h[1].n > h[0].n);
     t('emite un evento al empezar (en curso) y otro al terminar', eventos.filter(e => e.n === h[0].n).map(e => e.fin).join() === 'false,true');
     t('el historial se puede filtrar por laboratorio y no lleva variables de entorno', ej3.historia('otro').length === 0 && !JSON.stringify(h).includes('VAGRANT_CHECKPOINT_DISABLE'));
     for (let i = 0; i < 405; i++) ej3.registra('x', 'v', [], '').fin(0);
