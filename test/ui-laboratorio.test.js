@@ -22,6 +22,9 @@ const LB = require('../src/laboratorio.js'), os = require('os'), fs = require('f
     labGuardarPropio: async (d) => { llam.push(['guardar', d]); const [e, l] = LB.limpiaLab({ ...d, id: 'mio-' + LB.slug(d.titulo) }, 'propio'); if (e) return { ok: false, msg: e }; labs.push({ ...l, ram: LB.ramTotal(l), compat: { ok: true, motivos: [] }, creadas: [], maquinas: l.maquinas.map(m => ({ ...m, caja: m.box })) }); return { ok: true, id: l.id }; },
     labAjustes: async (p) => { llam.push(['ajustes', p]); return { ok: true }; },
     labSubir: async (id, m) => { llam.push(['subir', id, m]); return { ok: true, destino: '/home/vagrant/x.zip' }; },
+    labSnapshots: async (id, m) => { llam.push(['snaps', id, m]); return { ok: true, lista: ['limpio', 'antes-de-hydra'] }; },
+    labSnapshot: async (id, op, m, n) => { llam.push(['snapshot', id, op, m, n]); return { ok: true }; },
+    labHistorial: async () => ({ ok: true, lista: [{ n: 1, lab: 'he-web', t: '2026-12-17T18:30:00.000Z', cmd: "cd '/d/he-web' && vagrant up --provider virtualbox --no-color", consulta: false, fin: true, code: 0, cancelado: false, ms: 83000, salida: 'Bringing machine up\nlisto' }, { n: 2, lab: 'he-web', t: '2026-12-17T18:31:00.000Z', cmd: "cd '/d/he-web' && vagrant status --machine-readable", consulta: true, fin: true, code: 0, cancelado: false, ms: 900, salida: '' }, { n: 3, lab: 'afi-forense', t: '2026-12-17T18:32:00.000Z', cmd: "cd '/d/afi' && vagrant halt", consulta: false, fin: true, code: 1, cancelado: false, ms: 1500, salida: 'error x' }] }),
     labCarpeta: async (id) => { llam.push(['carpeta', id]); return { ok: true }; },
     termStart: async () => ({ ok: true, cwd: '/x' }), termWrite: (d) => llam.push(['term', d]),
   };
@@ -82,6 +85,32 @@ const LB = require('../src/laboratorio.js'), os = require('os'), fs = require('f
   t('nuevo laboratorio con un nombre de máquina inválido: error del validador y no se sale del editor', await (async () => { btn('‹ Laboratorios').click(); await sleep(50); btn('Nuevo laboratorio').click(); await sleep(50); const i = $('.lab-form input'); i.value = 'X'; i.dispatchEvent(new w.Event('input')); const n = $$('.lab-mform input')[0]; n.value = 'mal nombre'; n.dispatchEvent(new w.Event('input')); btn('Guardar').click(); await sleep(100); return /solo puede llevar minúsculas/.test(tx('.lab-aviso')) && /Nuevo laboratorio/.test(tx('h1')); })());
   btn('‹ Cancelar').click(); await sleep(40);
   t('Atrás vuelve al laboratorio desde otra pantalla', await (async () => { w.home(); await sleep(50); $('#back').click(); await sleep(150); return w.view === undefined ? /Laboratorio/.test(tx('#crumb')) : /Laboratorio/.test(tx('#crumb')); })());
+  // ---- Guardados y ventana de comandos ----
+  btn('‹ Laboratorios') && btn('‹ Laboratorios').click(); await sleep(60); if (!$$('.lab-b').length) { w.showLaboratorio(); await sleep(100); }
+  { const f0 = $$('.lab-b').find(f => /Atacante \+ DVWA/.test(f.textContent)); [...f0.querySelectorAll('button')].find(b => b.textContent === 'Abrir').click(); await sleep(250); }
+  const gb = $$('.lab-maq').find(m => /victima/.test(m.textContent)).querySelectorAll('button'); [...gb].find(b => b.textContent === 'Guardados').click(); await sleep(120);
+  t('«Guardados» lista los guardados de esa máquina con Restaurar y Borrar', llam.some(l => l[0] === 'snaps' && l[2] === 'victima') && $$('.lab-g').length === 2 && /antes-de-hydra/.test(tx('.lab-glista')) && $$('.lab-g button').some(b => b.textContent === 'Restaurar') && $$('.lab-g button').some(b => b.textContent.startsWith('Borrar')));
+  t('propone un nombre de guardado con la fecha', /^guardado-\d{8}-\d{4}$/.test($('.lab-gnuevo input').value));
+  $('.lab-gnuevo input').value = 'antes-de-probar'; $$('.lab-gbox button').find(b => b.textContent === 'Guardar estado actual').click(); await sleep(80);
+  t('«Guardar estado actual» lanza snapshot save y cierra la ventana', llam.some(l => l[0] === 'snapshot' && l[2] === 'save' && l[3] === 'victima' && l[4] === 'antes-de-probar') && !$('.lab-gbox') && /guardado/i.test(tx('#doc')));
+  w.__cb.onLabFin('he-web', 'snapshot', { ok: true, code: 0 }); await sleep(100);
+  [...$$('.lab-maq').find(m => /victima/.test(m.textContent)).querySelectorAll('button')].find(b => b.textContent === 'Guardados').click(); await sleep(120);
+  $$('.lab-g').find(g => /limpio/.test(g.textContent)).querySelector('button').click(); await sleep(60);
+  t('«Restaurar» lanza snapshot restore con ese nombre', llam.some(l => l[0] === 'snapshot' && l[2] === 'restore' && l[4] === 'limpio'));
+  w.__cb.onLabFin('he-web', 'snapshot', { ok: true, code: 0 }); await sleep(100);
+  btn('Comandos').click(); await sleep(150);
+  t('la ventana «Comandos» muestra las órdenes tal como se lanzan', !!$('#lab-cmdwin') && /vagrant up --provider virtualbox --no-color/.test(tx('#lab-cmdwin')) && /Comandos ejecutados \(1\)/.test(tx('.lab-cmdh')));
+  t('por defecto solo este laboratorio y sin consultas de estado', !/halt/.test(tx('#lab-cmdwin')) && !/machine-readable/.test(tx('#lab-cmdwin')));
+  [...$$('.lab-cmdh input')].find(i => i.parentNode.textContent.includes('consultas')).click(); await sleep(30);
+  t('se pueden mostrar las consultas de estado', /machine-readable/.test(tx('#lab-cmdwin')));
+  [...$$('.lab-cmdh input')].find(i => i.parentNode.textContent.includes('Todos los laboratorios')).click(); await sleep(30);
+  t('y los de todos los laboratorios, con el fallo marcado', /vagrant halt/.test(tx('#lab-cmdwin')) && !!$('.lab-hc.mal'));
+  $('.lab-hcl').click(); await sleep(30); t('al pulsar una orden se ve su salida', /Bringing machine up/.test(tx('#lab-cmdwin')) && /1\.5 s|1 min|83|1 min 23 s/.test(tx('#lab-cmdwin')));
+  w.__cb.onLabCmd({ n: 4, lab: 'he-web', t: '2026-12-17T18:33:00.000Z', cmd: "cd '/d/he-web' && vagrant snapshot save victima antes-de-probar --no-color", consulta: false, fin: false, code: null, cancelado: false, ms: 0, salida: '' }); await sleep(300);
+  t('una orden nueva aparece en directo como «en curso» y luego con su resultado', /snapshot save victima/.test(tx('#lab-cmdwin')) && !!$('.lab-hc.en'));
+  w.__cb.onLabCmd({ n: 4, lab: 'he-web', t: '2026-12-17T18:33:00.000Z', cmd: "cd '/d/he-web' && vagrant snapshot save victima antes-de-probar --no-color", consulta: false, fin: true, code: 0, cancelado: false, ms: 4200, salida: 'ok' }); await sleep(300);
+  t('al terminar cambia a hecho', !$('.lab-hc.en') && /4\.2 s/.test(tx('#lab-cmdwin')));
+  w.document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await sleep(30); t('Esc cierra la ventana de comandos', !$('#lab-cmdwin'));
   // ---- Laboratorio de imágenes (ISO/OVA en VirtualBox) ----
   btn('‹ Laboratorios') && btn('‹ Laboratorios').click(); await sleep(60); if (!$$('.lab-b').length) { w.showLaboratorio(); await sleep(100); }
   const fi = $$('.lab-b').find(f => /Máquinas de clase/.test(f.textContent)); [...fi.querySelectorAll('button')].find(b => b.textContent === 'Abrir').click(); await sleep(250);

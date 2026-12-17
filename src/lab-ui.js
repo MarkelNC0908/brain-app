@@ -15,7 +15,7 @@ const labNomArea = (s) => (typeof NOMBRES !== 'undefined' && NOMBRES[s]) || (LAB
 const labColor = (s) => (typeof COLOR !== 'undefined' && COLOR[s]) || (typeof COLOR_DEF !== 'undefined' && COLOR_DEF[s]) || 'var(--acc)';
 const labRam = (mb) => (mb >= 1024 ? (Math.round(mb / 102.4) / 10).toString().replace('.', ',') + ' GB' : mb + ' MB');
 const LAB_EST = { running: ['Encendida', 'ok'], poweroff: ['Apagada', ''], aborted: ['Apagada (interrumpida)', 'warn'], saved: ['Suspendida', 'warn'], suspended: ['Suspendida', 'warn'], paused: ['En pausa', 'warn'], stopped: ['Apagada', ''], shutoff: ['Apagada', ''], not_created: ['Sin crear', 'mut'], unknown: ['Desconocido', 'mut'] };
-const LAB_ACC = { up: 'Levantando', halt: 'Parando', reload: 'Reiniciando', provision: 'Aprovisionando', destroy: 'Destruyendo', suspend: 'Suspendiendo', resume: 'Reanudando', comando: 'Ejecutando un comando', subir: 'Subiendo un fichero', crear: 'Descargando y creando la máquina', iniciar: 'Iniciando', parar: 'Parando', apagar: 'Apagando', destruir: 'Destruyendo' };
+const LAB_ACC = { up: 'Levantando', halt: 'Parando', reload: 'Reiniciando', provision: 'Aprovisionando', destroy: 'Destruyendo', suspend: 'Suspendiendo', resume: 'Reanudando', comando: 'Ejecutando un comando', subir: 'Subiendo un fichero', crear: 'Descargando y creando la máquina', iniciar: 'Iniciando', snapshot: 'Guardando, restaurando o borrando un guardado', parar: 'Parando', apagar: 'Apagando', destruir: 'Destruyendo' };
 const labBtn = (txt, fn, cls, title) => { const b = el('button', cls || null, txt); b.type = 'button'; if (title) b.title = title; b.onclick = fn; return b; };
 
 function showLaboratorio(push = true) {
@@ -77,6 +77,7 @@ function labCabecera() {
 // ---- Lista de laboratorios ----
 function labLista() {
   doc.replaceChildren(el('h1', null, 'Laboratorio'), el('p', 'lead', 'Máquinas virtuales listas para practicar cada asignatura. Se crean con Vagrant en tu equipo, en una red privada que solo ves tú, y se guardan fuera del Brain.'), labCabecera());
+  { const r = el('div', 'acts2'); r.append(labBtn('Comandos ejecutados', () => labComandos(''), null, 'Ventana con todas las órdenes que ejecuta Brain (vagrant, VBoxManage)')); doc.append(r); }
   if (LAB.err) doc.append(el('p', 'lab-aviso', LAB.err));
   const labs = (LAB.cat && LAB.cat.labs) || [];
   if (!labs.length) { doc.append(el('p', 'dsub', LAB.cargando ? 'Cargando laboratorios…' : 'No hay laboratorios.')); return; }
@@ -162,7 +163,7 @@ function labDetalle(l) {
   // Máquinas
   const mq = el('div', 'lab-maqs'); mq.id = 'lab-maqs'; doc.append(el('h2', null, 'Máquinas'), mq); labPintaMaquinas(l);
   // Salida de vagrant
-  const sh = el('div', 'lab-sh'); sh.append(el('h2', null, 'Salida'), labBtn('Limpiar', () => { LAB.salida[l.id] = ''; labPintaSalida(l.id); }), ...(img ? [] : [labBtn('Ver Vagrantfile', () => labVerVagrantfile(l))]), labBtn('Abrir carpeta', () => window.brain.labCarpeta(l.id)), ...(img ? [] : [labBtn('Terminal en la carpeta', () => labTerminal(l, ''), null, 'Abre la terminal integrada en la carpeta del laboratorio (vagrant status)')]));
+  const sh = el('div', 'lab-sh'); sh.append(el('h2', null, 'Salida'), labBtn('Comandos', () => labComandos(l.id), null, 'Ventana con las órdenes que ejecuta Brain (vagrant, VBoxManage) en este laboratorio'), labBtn('Limpiar', () => { LAB.salida[l.id] = ''; labPintaSalida(l.id); }), ...(img ? [] : [labBtn('Ver Vagrantfile', () => labVerVagrantfile(l))]), labBtn('Abrir carpeta', () => window.brain.labCarpeta(l.id)), ...(img ? [] : [labBtn('Terminal en la carpeta', () => labTerminal(l, ''), null, 'Abre la terminal integrada en la carpeta del laboratorio (vagrant status)')]));
   if (l.origen === 'propio') sh.append(labBtn('Editar', () => { LAB.editor = JSON.parse(JSON.stringify({ id: l.id, sigla: l.sigla, titulo: l.titulo, descripcion: l.descripcion, maquinas: l.maquinas, ejercicios: l.ejercicios })); labPinta(); }));
   if (l.origen !== 'brain' && !img) sh.append(labBtn('Duplicar y editar', () => { LAB.editor = JSON.parse(JSON.stringify({ sigla: l.sigla, titulo: l.titulo + ' (mío)', descripcion: l.descripcion, maquinas: l.maquinas.map(m => ({ ...m, ip: '' })), ejercicios: l.ejercicios })); labPinta(); }, null, 'Copia este laboratorio a «Mis laboratorios» para cambiar máquinas, scripts o ejercicios'));
   const pre = el('pre', 'lab-salida'); pre.id = 'lab-salida'; pre.setAttribute('aria-live', 'polite'); pre.tabIndex = 0;
@@ -215,12 +216,12 @@ function labPintaMaquinas(l) {
       if (!s || s === 'not_created') ac.append(labBtn('Descargar y crear', () => labImg(l, 'crear', m.nombre), 'pri', 'Descarga la imagen, la prepara y crea la máquina en VirtualBox'));
       else if (enc) ac.append(labBtn('Parar', () => labImg(l, 'parar', m.nombre), null, 'Pulsa el botón de apagado (ACPI)'), labBtn('Apagar de golpe', () => labImg(l, 'apagar', m.nombre), 'lab-peligro', 'Corta la corriente de la máquina'));
       else ac.append(labBtn('Iniciar', () => labImg(l, 'iniciar', m.nombre), 'pri', 'Abre la máquina en una ventana de VirtualBox'));
-      if (s && s !== 'not_created') ac.append(labBtn('Destruir…', () => labImg(l, 'destruir', m.nombre), 'lab-peligro'));
+      if (s && s !== 'not_created') ac.append(labBtn('Guardados', () => labGuardados(l, m.nombre), null, 'Guarda el estado de la máquina y vuelve a él cuando quieras'), labBtn('Destruir…', () => labImg(l, 'destruir', m.nombre), 'lab-peligro'));
     } else {
       ac.append(enc ? labBtn('Parar', () => labHaz(l, 'halt', m.nombre)) : labBtn('Arrancar', () => labHaz(l, s === 'saved' || s === 'suspended' ? 'resume' : 'up', m.nombre), 'pri'));
       ac.append(labBtn(m.windows ? 'Escritorio remoto' : 'SSH', () => labTerminal(l, m.nombre), null, m.windows ? 'vagrant rdp en la terminal integrada' : 'Abre vagrant ssh en la terminal integrada'));
       ac.append(labBtn('Subir fichero', () => labSubir(l, m.nombre), null, 'Copia un fichero de tu equipo a la máquina (vagrant upload): enunciados, APK, instaladores, scripts'));
-      if (s && s !== 'not_created') ac.append(labBtn('Destruir…', () => labHaz(l, 'destroy', m.nombre), 'lab-peligro'));
+      if (s && s !== 'not_created') ac.append(labBtn('Guardados', () => labGuardados(l, m.nombre), null, 'Guarda el estado de la máquina y vuelve a él cuando quieras (vagrant snapshot)'), labBtn('Destruir…', () => labHaz(l, 'destroy', m.nombre), 'lab-peligro'));
     }
     for (const b of ac.querySelectorAll('button')) b.disabled = oc;
     for (const [g, h] of (m.puertos || [])) { const u = labWeb(g, h); ac.append(labBtn('Abrir ' + h, () => window.brain.external(u), null, 'Abre ' + u + ' en tu navegador (solo se ve desde este equipo)')); }
@@ -259,6 +260,71 @@ async function labVerVagrantfile(l, restaurar) {
   row.append(labBtn('Abrir carpeta', () => window.brain.labCarpeta(l.id)), labBtn('Cerrar', cerrar, 'pri'));
   box.append(row); ov.append(box); ov.onclick = (ev) => { if (ev.target === ov) cerrar(); }; document.addEventListener('keydown', esc, true); document.body.append(ov); row.lastChild.focus();
 }
+
+// ---- Guardados (instantáneas) de una máquina ----
+const labDosc = (n) => String(n).padStart(2, '0');
+function labNombreGuardado() { const d = new Date(); return `guardado-${d.getFullYear()}${labDosc(d.getMonth() + 1)}${labDosc(d.getDate())}-${labDosc(d.getHours())}${labDosc(d.getMinutes())}`; }
+async function labGuardados(l, maquina) {
+  const ov = el('div', 'ov lab-ov'), box = el('div', 'box lab-gbox'); ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-label', 'Guardados de ' + maquina);
+  const cerrar = () => { ov.remove(); document.removeEventListener('keydown', esc, true); }, esc = (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); cerrar(); } };
+  box.append(el('h3', null, `Guardados · ${maquina}`), el('p', 'dsub', 'Un guardado conserva el estado de la máquina en este momento. Restaurarlo la devuelve a ese punto y descarta lo hecho después: úsalo antes de probar algo arriesgado (un ataque, un bastionado, un script del profesor).'));
+  const nuevo = el('div', 'row lab-gnuevo'), inp = el('input'); inp.value = labNombreGuardado(); inp.maxLength = 40; inp.setAttribute('aria-label', 'Nombre del guardado'); inp.spellcheck = false;
+  const lanza = async (op, nombre) => {
+    const r = await window.brain.labSnapshot(l.id, op, maquina, nombre);
+    if (!r || !r.ok) { if (!(r && r.cancelado)) toast((r && r.msg) || 'No se pudo completar la operación', 6000); return; }
+    cerrar(); LAB.ocupado[l.id] = 'snapshot'; labPinta(); toast(op === 'save' ? `Guardando «${nombre}»…` : op === 'restore' ? `Restaurando «${nombre}»…` : `Borrando «${nombre}»…`, 4000);
+  };
+  nuevo.append(inp, labBtn('Guardar estado actual', () => lanza('save', inp.value.trim()), 'pri')); box.append(nuevo);
+  const lista = el('div', 'lab-glista'); lista.append(el('p', 'dsub', 'Leyendo los guardados…')); box.append(lista);
+  const row = el('div', 'row'); row.append(labBtn('Cerrar', cerrar, 'pri')); box.append(row);
+  ov.append(box); ov.onclick = (ev) => { if (ev.target === ov) cerrar(); }; document.addEventListener('keydown', esc, true); document.body.append(ov); inp.focus(); inp.select();
+  const r = await window.brain.labSnapshots(l.id, maquina); lista.replaceChildren();
+  if (!r || !r.ok) return void lista.append(el('p', 'lab-aviso', (r && r.msg) || 'No se pudieron leer los guardados'));
+  if (!r.lista.length) lista.append(el('p', 'dsub', r.sinCrear ? 'La máquina aún no está creada.' : 'Todavía no hay guardados de esta máquina.' + (r.msg ? ' (' + r.msg + ')' : '')));
+  for (const n of r.lista) {
+    const f = el('div', 'lab-g'), b = el('b', null, n), ac = el('div', 'acts2');
+    ac.append(labBtn('Restaurar', () => lanza('restore', n)), labBtn('Borrar…', () => lanza('delete', n), 'lab-peligro')); f.append(b, ac); lista.append(f);
+  }
+}
+
+// ---- Ventana «Comandos»: todo lo que ejecuta Brain (vagrant, VBoxManage), con su resultado y su salida, en directo ----
+async function labCopia(t, ok) { try { await navigator.clipboard.writeText(t); toast(ok); } catch { toast('No se pudo copiar'); } }
+function labHoraCmd(iso) { const d = new Date(iso); return isNaN(d) ? '' : `${labDosc(d.getHours())}:${labDosc(d.getMinutes())}:${labDosc(d.getSeconds())}`; }
+function labDurCmd(ms) { return ms < 1000 ? ms + ' ms' : ms < 60000 ? (ms / 1000).toFixed(1) + ' s' : Math.floor(ms / 60000) + ' min ' + labDosc(Math.round((ms % 60000) / 1000)) + ' s'; }
+async function labComandos(labId) {
+  const viejo = document.getElementById('lab-cmdwin'); if (viejo) viejo.remove();
+  const C = LAB.cmd = { lab: labId || '', todos: !labId, consultas: false, abiertos: new Set(), lista: [] };
+  const w = el('section', 'lab-cmdwin'); w.id = 'lab-cmdwin'; w.setAttribute('role', 'dialog'); w.setAttribute('aria-label', 'Comandos ejecutados');
+  const cab = el('div', 'lab-cmdh'), tit = el('b', null, 'Comandos ejecutados'), bar = el('div', 'acts2');
+  const chk = el('label', 'lab-chk'), ck = el('input'); ck.type = 'checkbox'; ck.onchange = () => { C.consultas = ck.checked; pinta(); }; chk.append(ck, ' Mostrar consultas de estado');
+  const sel = el('label', 'lab-chk'), ck2 = el('input'); ck2.type = 'checkbox'; ck2.checked = C.todos; ck2.onchange = () => { C.todos = ck2.checked; pinta(); }; sel.append(ck2, ' Todos los laboratorios');
+  if (labId) bar.append(sel);
+  const cuerpo = el('div', 'lab-cmdb'); cuerpo.setAttribute('aria-live', 'polite');
+  const cerrar = () => { w.remove(); LAB.cmd = null; document.removeEventListener('keydown', esc, true); }, esc = (ev) => { if (ev.key === 'Escape' && document.getElementById('lab-cmdwin') === w && !document.querySelector('.lab-ov')) { ev.stopPropagation(); cerrar(); } };
+  bar.append(chk, labBtn('Copiar todo', () => { const t = visibles().map(c => `# ${labHoraCmd(c.t)}${c.fin ? ' · ' + (c.code === 0 ? 'ok' : 'código ' + c.code) : ' · en curso'}\n${c.cmd}`).join('\n\n'); labCopia(t, 'Comandos copiados'); }),
+    labBtn(w.classList.contains('grande') ? 'Reducir' : 'Ampliar', (e) => { w.classList.toggle('grande'); e.currentTarget.textContent = w.classList.contains('grande') ? 'Reducir' : 'Ampliar'; }), labBtn('Cerrar', cerrar, 'pri'));
+  cab.append(tit, bar); w.append(cab, cuerpo); document.body.append(w); document.addEventListener('keydown', esc, true);
+  const visibles = () => C.lista.filter(c => (C.consultas || !c.consulta) && (C.todos || !C.lab || c.lab === C.lab));
+  function pinta() {
+    if (LAB.cmd !== C) return; const pegado = cuerpo.scrollTop + cuerpo.clientHeight >= cuerpo.scrollHeight - 30; cuerpo.replaceChildren();
+    const v = visibles(); tit.textContent = `Comandos ejecutados (${v.length})`;
+    if (!v.length) cuerpo.append(el('p', 'dsub', 'Todavía no se ha ejecutado nada. Aquí verás cada orden tal como se lanza (por ejemplo «cd … && vagrant up --provider virtualbox») para poder repetirla a mano en una terminal.'));
+    for (const c of v) {
+      const f = el('div', 'lab-hc' + (c.fin ? (c.code === 0 ? '' : c.cancelado ? ' canc' : ' mal') : ' en')), l1 = el('div', 'lab-hcl');
+      const est = !c.fin ? '⟳' : c.cancelado ? '■' : c.code === 0 ? '✓' : '✗', ind = el('span', 'lab-hce', est); ind.title = !c.fin ? 'En curso' : c.cancelado ? 'Cancelado' : c.code === 0 ? 'Terminó bien' : 'Terminó con código ' + c.code;
+      const code = el('code', null, c.cmd); l1.append(el('span', 'lab-hct', labHoraCmd(c.t)), ind, code); l1.tabIndex = 0; l1.setAttribute('role', 'button'); l1.setAttribute('aria-expanded', C.abiertos.has(c.n) ? 'true' : 'false');
+      const alterna = () => { C.abiertos.has(c.n) ? C.abiertos.delete(c.n) : C.abiertos.add(c.n); pinta(); }; l1.onclick = alterna; l1.onkeydown = (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); alterna(); } };
+      const meta = el('div', 'lab-hcm', [c.fin ? labDurCmd(c.ms) : 'en curso', c.fin && c.code !== 0 && !c.cancelado ? 'código ' + c.code : '', c.consulta ? 'consulta' : '', C.todos && c.lab ? c.lab : ''].filter(Boolean).join(' · '));
+      f.append(l1, meta);
+      if (C.abiertos.has(c.n)) { const d = el('div', 'lab-hcd'); d.append(labBtn('Copiar orden', () => { labCopia(c.cmd, 'Orden copiada'); }), el('pre', null, c.salida ? c.salida.replace(/\s+$/, '') : '(sin salida)')); f.append(d); }
+      cuerpo.append(f);
+    }
+    if (pegado) cuerpo.scrollTop = cuerpo.scrollHeight;
+  }
+  C.pinta = pinta; pinta();
+  const r = await window.brain.labHistorial(''); if (LAB.cmd !== C) return; if (r && r.ok) { const nuevos = C.lista; C.lista = r.lista; for (const n of nuevos) labUpsertCmd(C.lista, n); } pinta(); cuerpo.scrollTop = cuerpo.scrollHeight;
+}
+function labUpsertCmd(lista, c) { const i = lista.findIndex(x => x.n === c.n); if (i >= 0) lista[i] = c; else lista.push(c); }
 
 // ---- Editor de laboratorios propios ----
 function labPlantilla() {
@@ -329,6 +395,7 @@ function labEditor() {
 
 // ---- Eventos del proceso principal ----
 if (labDisponible()) {
+  window.brain.onLabCmd && window.brain.onLabCmd((c) => { const C = LAB.cmd; if (!C) return; labUpsertCmd(C.lista, c); if (!C.tmr) C.tmr = setTimeout(() => { C.tmr = 0; if (LAB.cmd === C) C.pinta(); }, 150); });
   window.brain.onLabSalida && window.brain.onLabSalida((id, txt) => { LAB.salida[id] = labAnade(LAB.salida[id], txt); if (view === 'laboratorio') labPintaSalida(id); });
   window.brain.onLabFin && window.brain.onLabFin((id, accion, r) => {
     delete LAB.ocupado[id];

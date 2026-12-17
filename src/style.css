@@ -534,3 +534,16 @@ body.foco .pdfp{top:0}
 .lab-pie{max-width:860px;margin-top:18px}
 .lab-b .dsub,.lab-b .lab-desc{margin:0}.lab-ej .acts2,.lab-b .acts2,.lab-maq .acts2{margin:6px 0}
 .lab-area{border-left:0;display:inline-flex;align-items:center;gap:6px}.lab-area::before{content:'';width:8px;height:8px;border-radius:50%;background:var(--c)}
+
+/* Laboratorio: guardados y ventana de comandos */
+.lab-gbox{width:min(560px,92vw);max-height:86vh;overflow:auto}.lab-gnuevo{gap:8px;margin:8px 0}.lab-gnuevo input{flex:1;min-width:0}
+.lab-g{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-top:1px solid var(--line,rgba(128,128,128,.25))}.lab-g b{overflow-wrap:anywhere}
+.lab-cmdwin{position:fixed;right:16px;bottom:12px;width:min(980px,calc(100vw - 300px));min-width:min(520px,94vw);height:38vh;z-index:60;display:flex;flex-direction:column;border-radius:12px;background:#12161b;color:#d7dde4;border:1px solid rgba(255,255,255,.14);box-shadow:0 12px 40px rgba(0,0,0,.45)}
+.lab-cmdwin.grande{height:82vh}
+.lab-cmdh{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 12px;border-bottom:1px solid rgba(255,255,255,.12)}.lab-cmdh .acts2{justify-content:flex-end;flex-wrap:wrap;align-items:center}
+.lab-chk{font-size:12px;opacity:.9;display:inline-flex;align-items:center;gap:4px;cursor:pointer}
+.lab-cmdb{flex:1;overflow:auto;padding:6px 12px 10px;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.lab-hc{padding:5px 0;border-bottom:1px solid rgba(255,255,255,.07)}.lab-hcl{display:flex;gap:8px;align-items:baseline;cursor:pointer}.lab-hcl code{flex:1;white-space:pre-wrap;overflow-wrap:anywhere;color:#e6edf3}
+.lab-hct{opacity:.55;flex:none}.lab-hce{flex:none;width:1.2em;text-align:center;color:#3fb950}.lab-hc.mal .lab-hce{color:#f85149}.lab-hc.canc .lab-hce{color:#d29922}.lab-hc.en .lab-hce{color:#58a6ff}
+.lab-hcm{margin-left:calc(5.5em + 1.2em);font-size:11px;opacity:.55}
+.lab-hcd{margin:4px 0 4px 0}.lab-hcd pre{margin:6px 0 0;padding:8px;max-height:220px;overflow:auto;border-radius:8px;background:#0b0e12;white-space:pre-wrap;overflow-wrap:anywhere}

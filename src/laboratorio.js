@@ -248,9 +248,22 @@ function maquinasCreadas(dir) {
 // acciones permitidas (nunca se pasa a vagrant un subcomando que venga tal cual de la interfaz)
 const ACCIONES = { up: ['up'], halt: ['halt'], reload: ['reload'], provision: ['provision'], destroy: ['destroy', '-f'], suspend: ['suspend'], resume: ['resume'], status: ['status'] };
 class Ejecutor {
-  constructor({ spawn = require('child_process').spawn, plat = process.platform, env = process.env, alSalir = () => {}, alSalida = () => {} } = {}) {
-    this.spawn = spawn; this.plat = plat; this.env = env; this.alSalir = alSalir; this.alSalida = alSalida; this.procesos = new Map(); this.registros = new Map();
+  constructor({ spawn = require('child_process').spawn, plat = process.platform, env = process.env, alSalir = () => {}, alSalida = () => {}, alComando = () => {} } = {}) {
+    this.spawn = spawn; this.plat = plat; this.env = env; this.alSalir = alSalir; this.alSalida = alSalida; this.alComando = alComando; this.procesos = new Map(); this.registros = new Map();
+    this.historial = []; this.nHist = 0;
   }
+  // Historial de todo lo que se ejecuta (vagrant, VBoxManage): orden tal como se lanza, resultado y las últimas líneas de salida.
+  // `consulta` marca las lecturas de estado automáticas, para poder ocultarlas. Solo en memoria; nunca lleva el entorno ni claves.
+  registra(lab, bin, args, dir, { consulta = false } = {}) {
+    const e = { n: ++this.nHist, lab: lab || '', t: new Date().toISOString(), cmd: muestraComando(dir, bin, args, this.plat), consulta: !!consulta, fin: false, code: null, cancelado: false, ms: 0, salida: '' }, t0 = Date.now();
+    this.historial.push(e); if (this.historial.length > 400) this.historial.splice(0, this.historial.length - 400);
+    try { this.alComando({ ...e, salida: '' }); } catch {}
+    return {
+      add: (txt) => { e.salida = (e.salida + txt).slice(-8000); },
+      fin: (code, cancelado) => { e.fin = true; e.code = code; e.cancelado = !!cancelado; e.ms = Date.now() - t0; try { this.alComando({ ...e }); } catch {} },
+    };
+  }
+  historia(lab) { return this.historial.filter(e => !lab || e.lab === lab).map(e => ({ ...e })); }
   entorno() {
     const home = this.env.HOME || this.env.USERPROFILE || '', extra = this.plat === 'darwin' ? ['/opt/homebrew/bin', '/usr/local/bin'] : this.plat === 'linux' ? ['/usr/local/bin'] : [];
     const sep = this.plat === 'win32' ? ';' : ':', PATH = [...extra, ...(String(this.env.PATH || this.env.Path || '').split(sep))].filter(Boolean).join(sep);
@@ -262,14 +275,14 @@ class Ejecutor {
   // Un programa hijo: promesa con { code, salida, err }. No toca el mapa de operaciones (lo hace quien lo llama).
   _hijo(id, bin, args, dir, info) {
     return new Promise((res) => {
-      let p, salida = '';
+      let p, salida = ''; const h = this.registra(id, bin, args, dir);
       try { p = this.spawn(bin, args, { cwd: dir, env: this.entorno(), windowsHide: true }); }
-      catch (err) { return res({ code: -1, salida, err }); }
+      catch (err) { h.add(String(err.message || err)); h.fin(-1); return res({ code: -1, salida, err }); }
       if (info) info.hijo = p;
       this.anota(id, `\n$ ${require('path').basename(String(bin)).replace(/\.exe$/i, '')} ${args.join(' ')}\n`);
-      const lee = (d) => { const t = limpiaAnsi(d.toString()); salida += t; if (salida.length > 400000) salida = salida.slice(-300000); this.anota(id, t); };
+      const lee = (d) => { const t = limpiaAnsi(d.toString()); h.add(t); salida += t; if (salida.length > 400000) salida = salida.slice(-300000); this.anota(id, t); };
       p.stdout && p.stdout.on('data', lee); p.stderr && p.stderr.on('data', lee);
-      let fin = false; const acaba = (code, err) => { if (fin) return; fin = true; if (info && info.hijo === p) info.hijo = null; res({ code, salida, err }); };
+      let fin = false; const acaba = (code, err) => { if (fin) return; fin = true; if (err) h.add(String(err.message || err)); h.fin(err ? -1 : code, info && info.cancelado > 0); if (info && info.hijo === p) info.hijo = null; res({ code, salida, err }); };
       p.on('error', (err) => acaba(-1, err)); p.on('close', (code) => acaba(code == null ? -1 : code));
     });
   }
@@ -306,6 +319,26 @@ class Ejecutor {
   }
   cancelaTodo() { for (const id of [...this.procesos.keys()]) { const info = this.procesos.get(id); try { info.p.kill('SIGINT'); } catch {} } }
 }
+// Orden como se escribiría en una terminal (para mostrarla y copiarla): cd a la carpeta del laboratorio y el programa con sus argumentos
+function muestraComando(dir, bin, args, plat = process.platform) {
+  const w = plat === 'win32', nombre = (w ? path.win32 : path).basename(String(bin || '')).replace(/\.(exe|cmd|bat)$/i, '');
+  const q = (a) => { a = String(a); if (/^[\w@%+=:,./\\-]+$/.test(a)) return a; return w ? '"' + a.replace(/"/g, '\\"') + '"' : "'" + a.replace(/'/g, "'\\''") + "'"; };
+  const c = [nombre, ...(args || []).map(q)].join(' '), cd = dir ? (w ? `cd /d "${dir}" && ` : `cd ${q(dir)} && `) : '';
+  const t = cd + c; return t.length > 2500 ? t.slice(0, 2500) + ' …' : t;
+}
+// ---- Guardados (instantáneas) de una máquina: vagrant snapshot save|restore|delete|list ----
+const SNAP_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
+function argsSnapshot(op, maquina, nombre) {
+  if (!NOMBRE_RE.test(maquina || '')) throw new Error('máquina no válida');
+  if (op === 'list') return ['snapshot', 'list', maquina];
+  if (!['save', 'restore', 'delete'].includes(op)) throw new Error('acción no permitida');
+  if (!SNAP_RE.test(nombre || '')) throw new Error('el nombre del guardado solo puede llevar letras, números, punto, guion y guion bajo (máx. 40)');
+  return op === 'restore' ? ['snapshot', 'restore', maquina, nombre, '--no-provision'] : ['snapshot', op, maquina, nombre];
+}
+// «vagrant snapshot list»: un nombre por línea; sin guardados dice «No snapshots have been taken yet!»
+function parseSnapshots(txt) {
+  return [...new Set(limpiaAnsi(String(txt || '')).split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('==>') && !/no snapshots|machine is not created|vagrant up/i.test(l) && SNAP_RE.test(l)))];
+}
 // Argumentos para una acción sobre el laboratorio entero o una máquina
 function argsAccion(accion, maquina) {
   const a = ACCIONES[accion]; if (!a) throw new Error('acción no permitida');
@@ -328,4 +361,4 @@ function catalogo(base) {
 }
 const slug = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
 
-module.exports = { PROVEEDORES, BOXES, LABS, AREAS, ESTADOS, ACCIONES, archDe, rutasBusqueda, buscaVagrant, detectaProveedores, eligeProveedor, pluginsDe, limpiaMaquina, limpiaLab, compatibilidad, ramTotal, vagrantfile, labDeNota, parseStatus, limpiaAnsi, comandoTerminal, carpeta, prepara, maquinasCreadas, Ejecutor, argsAccion, argsComando, leePropios, catalogo, slug, ipOk, NOMBRE_RE };
+module.exports = { muestraComando, argsSnapshot, parseSnapshots, SNAP_RE, PROVEEDORES, BOXES, LABS, AREAS, ESTADOS, ACCIONES, archDe, rutasBusqueda, buscaVagrant, detectaProveedores, eligeProveedor, pluginsDe, limpiaMaquina, limpiaLab, compatibilidad, ramTotal, vagrantfile, labDeNota, parseStatus, limpiaAnsi, comandoTerminal, carpeta, prepara, maquinasCreadas, Ejecutor, argsAccion, argsComando, leePropios, catalogo, slug, ipOk, NOMBRE_RE };

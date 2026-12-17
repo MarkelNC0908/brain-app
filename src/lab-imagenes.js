@@ -87,6 +87,15 @@ function ordenControl(accion, vm) {
     default: throw new Error('acción no permitida');
   }
 }
+// Guardados (instantáneas) de VirtualBox: la máquina debe estar apagada para restaurar
+const SNAP_IMG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
+function ordenSnapshot(op, vm, nombre) {
+  if (op === 'list') return ['snapshot', vm, 'list', '--machinereadable'];
+  if (!['save', 'restore', 'delete'].includes(op)) throw new Error('acción no permitida');
+  if (!SNAP_IMG_RE.test(nombre || '')) throw new Error('nombre de guardado no válido');
+  return ['snapshot', vm, op === 'save' ? 'take' : op, nombre];
+}
+const snapshotsDe = (txt) => [...new Set([...String(txt || '').matchAll(/^SnapshotName(?:-[\d-]+)?="([^"]*)"/gm)].map(m => m[1]))];
 // `VBoxManage list vms` → nombres registrados; `showvminfo --machinereadable` → VMState
 const vmsDe = (txt) => new Set([...String(txt || '').matchAll(/^"([^"]+)"\s+\{/gm)].map(m => m[1]));
 const estadoDe = (txt) => (String(txt || '').match(/^VMState="([^"]+)"/m) || [])[1] || '';
@@ -131,4 +140,4 @@ async function crearMaquina(ctx, { vbox, dirLab, labId, maquina, existentes, pla
   ctx.anota(`\n✓ ${maquina.nombre} creada en VirtualBox como ${nombre}.\n`); return true;
 }
 
-module.exports = { nombreVM, dirImagenes, descarga, ordenDescomprimir, buscaOva, natpf, ordenesCrear, ordenControl, vmsDe, estadoDe, ESTADO_IMG, crearMaquina, ACCIONES_IMG };
+module.exports = { ordenSnapshot, snapshotsDe, nombreVM, dirImagenes, descarga, ordenDescomprimir, buscaOva, natpf, ordenesCrear, ordenControl, vmsDe, estadoDe, ESTADO_IMG, crearMaquina, ACCIONES_IMG };

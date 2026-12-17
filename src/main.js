@@ -845,6 +845,7 @@ const labLeeAjustes = () => { try { return JSON.parse(fs.readFileSync(labAjustes
 const labBuf = new Map();
 const labEmite = (id, txt) => { const b = labBuf.get(id); if (b) { b.t += txt; return; } labBuf.set(id, { t: txt }); setTimeout(() => { const x = labBuf.get(id); labBuf.delete(id); if (x) envia('lab:salida', id, x.t); }, 120); };
 const labEj = new labMod.Ejecutor({
+  alComando: (e) => envia('lab:cmd', e),
   alSalida: labEmite,
   alSalir: (id, etiqueta, r) => {
     setTimeout(() => envia('lab:fin', id, etiqueta, { ok: r.ok, code: r.code, cancelado: r.cancelado }), 150);
@@ -853,7 +854,11 @@ const labEj = new labMod.Ejecutor({
   },
 });
 let labVag = null;   // { t, ruta, version, plugins, proveedores }
-const labExec = (bin, args, timeout = 30000, cwd) => new Promise(res => execFile(bin, args, { timeout, cwd, env: labEj.entorno(), windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (err, so, se) => res({ err, out: String(so || '') + String(se || '') })));
+// Lecturas de estado y comprobaciones: también quedan en el historial de comandos (marcadas como «consulta», salvo `visible`)
+const labExec = (bin, args, timeout = 30000, cwd, lab = '', visible = false) => new Promise(res => {
+  const h = labEj.registra(lab, bin, args, cwd, { consulta: !visible });
+  execFile(bin, args, { timeout, cwd, env: labEj.entorno(), windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (err, so, se) => { const out = String(so || '') + String(se || ''); h.add(labMod.limpiaAnsi(out)); h.fin(err ? (typeof err.code === 'number' ? err.code : -1) : 0); res({ err, out }); });
+});
 async function labDetecta(forzar) {
   if (!forzar && labVag && Date.now() - labVag.t < 60000) return labVag;
   const ruta = labMod.buscaVagrant(); let version = '', plugins = null;
@@ -963,13 +968,13 @@ ipcMain.handle('lab:maquinas', async (e, id) => {
     for (const m of lab.maquinas) {
       const n = labImg.nombreVM(id, m.nombre); descargados[m.nombre] = fs.existsSync(path.join(labImg.dirImagenes(dir), m.imagen.fichero));
       if (!vms.has(n)) { estados[m.nombre] = 'not_created'; continue; }
-      const st = labImg.estadoDe((await labExec(vb, ['showvminfo', n, '--machinereadable'], 20000)).out); estados[m.nombre] = labImg.ESTADO_IMG[st] || st || 'unknown';
+      const st = labImg.estadoDe((await labExec(vb, ['showvminfo', n, '--machinereadable'], 20000, undefined, id)).out); estados[m.nombre] = labImg.ESTADO_IMG[st] || st || 'unknown';
     }
     return { ok: true, estados, descargados };
   }
   if (!labMod.maquinasCreadas(dir).length) return { ok: true, estados: todas };
   const v = await labDetecta(false); if (!v.ruta) return { ok: false, msg: 'No encuentro Vagrant en este equipo', estados: todas };
-  const r = await labExec(v.ruta, ['status', '--machine-readable'], 60000, dir);
+  const r = await labExec(v.ruta, ['status', '--machine-readable'], 60000, dir, id);
   const est = labMod.parseStatus(r.out); return { ok: !r.err || Object.keys(est).length > 0, estados: { ...todas, ...est }, msg: r.err ? labMod.limpiaAnsi(r.out).trim().split('\n').slice(-3).join(' ') : '' };
 });
 // Máquinas de imagen (ISO/OVA/ZIP) en VirtualBox: crear (descarga + importación), iniciar, parar, apagar de golpe y destruir
@@ -1009,6 +1014,46 @@ ipcMain.handle('lab:subir', async (e, id, maquina) => {
   labEj.lanza(id, v.ruta, prep.dir, ['upload', origen, destino, maquina], { etiqueta: 'subir' });
   return { ok: true, destino };
 });
+// ---- Guardados (instantáneas) por máquina ----
+async function labSnapCtx(id, maquina) {
+  const lab = await labBusca(id); if (!lab) return { error: 'No encuentro ese laboratorio' };
+  const m = lab.maquinas.find(x => x.nombre === maquina); if (!m) return { error: 'Elige una máquina de este laboratorio' };
+  const v = await labDetecta(false), img = lab.tipo === 'imagenes';
+  if (img) { const vb = labVBox(v); if (!vb) return { error: 'No encuentro VirtualBox en este equipo' }; return { lab, m, v, img, vb, dir: labMod.carpeta(labBase(), id), vm: labImg.nombreVM(id, maquina) }; }
+  if (!v.ruta) return { error: 'No encuentro Vagrant en este equipo' };
+  let prep; try { prep = labPrep(lab, v); } catch (err) { return { error: String(err.message || err) }; }
+  return { lab, m, v, img, dir: prep.dir };
+}
+ipcMain.handle('lab:snapshots', async (e, id, maquina) => {
+  if (!fromWin(e)) return { ok: false }; const c = await labSnapCtx(id, maquina); if (c.error) return { ok: false, msg: c.error };
+  if (c.img) { const r = await labExec(c.vb, labImg.ordenSnapshot('list', c.vm), 30000, c.dir, id, true); return { ok: true, lista: r.err ? [] : labImg.snapshotsDe(r.out) }; }
+  if (!labMod.maquinasCreadas(c.dir).includes(maquina)) return { ok: true, lista: [], sinCrear: true };
+  let args; try { args = labMod.argsSnapshot('list', maquina); } catch (err) { return { ok: false, msg: String(err.message || err) }; }
+  const r = await labExec(c.v.ruta, [...args, '--no-color'], 60000, c.dir, id, true);
+  return { ok: true, lista: labMod.parseSnapshots(r.out), msg: r.err && !labMod.parseSnapshots(r.out).length && !/no snapshots/i.test(r.out) ? labMod.limpiaAnsi(r.out).trim().split('\n').slice(-2).join(' ') : '' };
+});
+ipcMain.handle('lab:snapshot', async (e, id, op, maquina, nombre) => {
+  if (!fromWin(e)) return { ok: false }; const c = await labSnapCtx(id, maquina); if (c.error) return { ok: false, msg: c.error };
+  if (!['save', 'restore', 'delete'].includes(op)) return { ok: false, msg: 'Acción no permitida' };
+  if (!labMod.SNAP_RE.test(String(nombre || ''))) return { ok: false, msg: 'El nombre del guardado solo puede llevar letras, números, punto, guion y guion bajo (máx. 40)' };
+  if (labEj.ocupado(id)) return { ok: false, msg: 'Ya hay una operación en marcha en este laboratorio' };
+  if (c.img) {
+    const estado = labImg.estadoDe((await labExec(c.vb, ['showvminfo', c.vm, '--machinereadable'], 20000, undefined, id)).out);
+    if (!estado) return { ok: false, msg: 'La máquina aún no está creada' };
+    if (op === 'restore' && (estado === 'running' || estado === 'paused')) return { ok: false, msg: 'Apaga la máquina antes de restaurar un guardado' };
+  } else if (!labMod.maquinasCreadas(c.dir).includes(maquina)) return { ok: false, msg: 'La máquina aún no está creada: arráncala primero' };
+  if (op !== 'save') {
+    const r = await dialog.showMessageBox(win, { type: 'warning', title: op === 'restore' ? 'Restaurar guardado' : 'Borrar guardado', message: op === 'restore' ? `¿Restaurar «${nombre}» en la máquina «${maquina}»?` : `¿Borrar el guardado «${nombre}» de «${maquina}»?`,
+      detail: op === 'restore' ? 'La máquina vuelve al estado de ese guardado: se pierde todo lo que hayas hecho en ella desde entonces.' : 'No se puede deshacer.', buttons: ['Cancelar', op === 'restore' ? 'Restaurar' : 'Borrar'], defaultId: 0, cancelId: 0 });
+    if (r.response !== 1) return { ok: false, cancelado: true };
+  }
+  if (c.img) { labEj.corre(id, 'snapshot', async (ctx) => { const r = await ctx.ejecuta(c.vb, labImg.ordenSnapshot(op, c.vm, nombre), c.dir); return { code: r.err ? 1 : r.code }; }); return { ok: true }; }
+  let args; try { args = labMod.argsSnapshot(op, maquina, nombre); } catch (err) { return { ok: false, msg: String(err.message || err) }; }
+  labEj.lanza(id, c.v.ruta, c.dir, args, { etiqueta: 'snapshot' });
+  return { ok: true };
+});
+// Historial de comandos (vagrant y VBoxManage) para la ventana «Comandos»
+ipcMain.handle('lab:historial', (e, id) => (fromWin(e) ? { ok: true, lista: labEj.historia(typeof id === 'string' ? id : '') } : { ok: false, lista: [] }));
 ipcMain.handle('lab:cancelar', (e, id) => (fromWin(e) ? { ok: labEj.cancela(id) } : { ok: false }));
 ipcMain.handle('lab:registro', (e, id) => (fromWin(e) ? { ok: true, texto: labEj.registro(id), ocupado: labEj.ocupado(id) } : { ok: false }));
 ipcMain.handle('lab:carpeta', async (e, id) => {
@@ -1238,6 +1283,7 @@ function prueba_humo() {
         await js('showLaboratorio()'); await esp(2500); await js("document.querySelector('#doc').scrollTop = 0"); await foto('laboratorio-lista');
         await js("labAbre('he-web')"); await esp(1500); await foto('laboratorio-detalle');
         await js("(() => { const e = document.querySelector('.lab-ejs'); if (e) e.scrollIntoView(); })()"); await esp(300); await foto('laboratorio-ejercicios');
+        await js("document.querySelector('#doc').scrollTop = 0"); await js("labComandos('')"); await esp(1200); await foto('laboratorio-comandos'); await js("(document.getElementById('lab-cmdwin')||{remove(){}}).remove(); LAB.cmd = null");
         await modo('Semana');
       }
       const vacias = Object.entries(r.pantallas).filter(([, n]) => !n).map(([k]) => k);
