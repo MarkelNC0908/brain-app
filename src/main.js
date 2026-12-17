@@ -834,6 +834,168 @@ ipcMain.on('term:resize', (e, c, r) => { if (fromWin(e) && term && c > 0 && r > 
 ipcMain.handle('term:kill', (e) => { if (fromWin(e) && term) { term.kill(); term = null; } });
 app.on('before-quit', () => { if (term) try { term.kill(); } catch {} });
 
+// ---- Laboratorio: máquinas virtuales con Vagrant (laboratorio.js) ----
+// Las carpetas de los laboratorios van en userData/laboratorios (fuera del Brain, de iCloud y de Git). Una operación de vagrant por laboratorio.
+// Nada se ejecuta sin que lo pidas: levantar, parar, destruir (con confirmación) y los comandos de los ejercicios.
+const labMod = require('./laboratorio');
+const labBase = () => path.join(app.getPath('userData'), 'laboratorios');
+const labAjustesF = () => path.join(labBase(), 'ajustes.json');
+const labLeeAjustes = () => { try { return JSON.parse(fs.readFileSync(labAjustesF(), 'utf8')) || {}; } catch { return {}; } };
+// La salida de vagrant se agrupa cada 120 ms (la descarga de una caja escribe el progreso decenas de veces por segundo)
+const labBuf = new Map();
+const labEmite = (id, txt) => { const b = labBuf.get(id); if (b) { b.t += txt; return; } labBuf.set(id, { t: txt }); setTimeout(() => { const x = labBuf.get(id); labBuf.delete(id); if (x) envia('lab:salida', id, x.t); }, 120); };
+const labEj = new labMod.Ejecutor({
+  alSalida: labEmite,
+  alSalir: (id, etiqueta, r) => {
+    setTimeout(() => envia('lab:fin', id, etiqueta, { ok: r.ok, code: r.code, cancelado: r.cancelado }), 150);
+    try { const dir = labMod.carpeta(labBase(), id); if (fs.existsSync(dir)) fs.writeFileSync(path.join(dir, 'ultimo.log'), labEj.registro(id)); } catch {}
+    diag.info('laboratorio', `${id}: vagrant ${etiqueta} → ${r.cancelado ? 'cancelado' : r.ok ? 'bien' : 'código ' + r.code}`);
+  },
+});
+let labVag = null;   // { t, ruta, version, plugins, proveedores }
+const labExec = (bin, args, timeout = 30000, cwd) => new Promise(res => execFile(bin, args, { timeout, cwd, env: labEj.entorno(), windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (err, so, se) => res({ err, out: String(so || '') + String(se || '') })));
+async function labDetecta(forzar) {
+  if (!forzar && labVag && Date.now() - labVag.t < 60000) return labVag;
+  const ruta = labMod.buscaVagrant(); let version = '', plugins = null;
+  if (ruta) {
+    const v = await labExec(ruta, ['--version'], 20000); version = (v.out.match(/Vagrant\s+([\d.]+)/) || [])[1] || '';
+    const p = await labExec(ruta, ['plugin', 'list', '--no-color'], 30000); if (!p.err) plugins = labMod.pluginsDe(p.out);
+  }
+  labVag = { t: Date.now(), ruta, version, plugins, proveedores: labMod.detectaProveedores({ plugins }) };
+  return labVag;
+}
+const labProveedor = (v) => labMod.eligeProveedor(labLeeAjustes().proveedor, v.proveedores);
+ipcMain.handle('lab:estado', async (e, forzar) => {
+  if (!fromWin(e)) return { ok: false };
+  const v = await labDetecta(!!forzar), aj = labLeeAjustes();
+  return { ok: true, vagrant: { ok: !!(v.ruta && v.version), ruta: v.ruta || '', version: v.version }, plugins: v.plugins || [], proveedores: v.proveedores, preferido: aj.proveedor || 'auto', proveedor: labProveedor(v),
+    todos: Object.entries(labMod.PROVEEDORES).map(([id, p]) => ({ id, nombre: p.nombre })), arch: labMod.archDe(), plataforma: process.platform, carpeta: labBase() };
+});
+ipcMain.handle('lab:ajustes', (e, patch) => {
+  if (!fromWin(e) || !patch || typeof patch !== 'object') return { ok: false };
+  const a = labLeeAjustes(); if (patch.proveedor === 'auto' || labMod.PROVEEDORES[patch.proveedor]) a.proveedor = patch.proveedor;
+  try { fs.mkdirSync(labBase(), { recursive: true }); escribeJSON(labAjustesF(), a); } catch (err) { return { ok: false, msg: String(err.message || err) }; }
+  return { ok: true, ...a };
+});
+// Laboratorios del Brain: notas con «type: laboratorio» en recursos/ o laboratorios/ de cada asignatura, o en 03-Proyectos
+async function labDelBrain() {
+  if (!vault || !L.esBrain(vault)) return [];
+  const files = [];
+  for (const d of ['02-Asignaturas', '03-Proyectos']) { try { if (fs.existsSync(path.join(vault, d))) walk(path.join(vault, d), d, files); } catch {} }
+  const cand = files.filter(f => /\.md$/i.test(f.rel) && (/^02-Asignaturas\/[^/]+\/(recursos|laboratorios)\/[^/]+\.md$/i.test(f.rel) || /^03-Proyectos\//i.test(f.rel))).slice(0, 600);
+  const out = await enParalelo(cand, 8, async (f) => {
+    const raw = (await leeApunte(f.abs, f.rel, 512 * 1024)) || ''; if (!/type:\s*["']?laboratorio/i.test(raw)) return null;
+    const { meta, body } = parseFrontmatter(String(raw).replace(/\r\n?/g, '\n')); if (String(meta.type || '').toLowerCase() !== 'laboratorio') return null;
+    return labMod.labDeNota(meta, body, f.rel);
+  });
+  return out.filter(Boolean);
+}
+async function labTodos() { return [...labMod.catalogo(labBase()), ...(await labDelBrain())]; }
+async function labBusca(id) { if (typeof id !== 'string') return null; return (await labTodos()).find(l => l.id === id) || null; }
+const labAprobF = () => path.join(labBase(), 'aprobados.json');
+ipcMain.handle('lab:catalogo', async (e) => {
+  if (!fromWin(e)) return { ok: false, labs: [] };
+  const v = await labDetecta(false), prov = labProveedor(v), arch = labMod.archDe();
+  let labs; try { labs = await labTodos(); } catch (err) { return { ok: false, msg: String(err.message || err), labs: [] }; }
+  return { ok: true, areas: labMod.AREAS, labs: labs.map(l => {
+    let dir = ''; try { dir = labMod.carpeta(labBase(), l.id); } catch {}
+    const creadas = dir ? labMod.maquinasCreadas(dir) : [];
+    return { ...l, vagrantfile: undefined, ram: labMod.ramTotal(l), compat: l.origen === 'brain' ? { ok: true, motivos: [] } : labMod.compatibilidad(l, { arch, proveedor: prov }), creadas, ocupado: labEj.ocupado(l.id),
+      maquinas: l.maquinas.map(m => ({ nombre: m.nombre, box: m.box, caja: (labMod.BOXES[m.box] || {}).nombre || m.box, ip: m.ip, ips: m.ips, puertos: m.puertos, ram: m.ram, cpus: m.cpus, windows: !!m.windows, script: l.origen !== 'brain' ? m.script : undefined })) };
+  }) };
+});
+ipcMain.handle('lab:vagrantfile', async (e, id, restaurar) => {
+  if (!fromWin(e)) return { ok: false }; const lab = await labBusca(id); if (!lab) return { ok: false, msg: 'No encuentro ese laboratorio' };
+  if (restaurar && labEj.ocupado(id)) return { ok: false, msg: 'Espera a que termine la operación en marcha' };
+  try { const r = labMod.prepara(labBase(), lab, { restaurar: !!restaurar }); return { ok: true, ...r }; } catch (err) { return { ok: false, msg: String(err.message || err) }; }
+});
+// Un Vagrantfile que viene del Brain es código Ruby que se ejecuta en tu equipo: la primera vez (y cada vez que cambie) se pide confirmación
+async function labApruebaBrain(lab, vf) {
+  if (lab.origen !== 'brain') return true;
+  const h = require('crypto').createHash('sha256').update(vf).digest('hex');
+  let ap = {}; try { ap = JSON.parse(fs.readFileSync(labAprobF(), 'utf8')) || {}; } catch {}
+  if (ap[lab.id] === h) return true;
+  const r = await dialog.showMessageBox(win, { type: 'warning', title: 'Laboratorio de tu Brain', message: `¿Ejecutar el Vagrantfile de «${lab.titulo}»?`, detail: `Viene de ${lab.ruta}. Un Vagrantfile es código Ruby que Vagrant ejecuta en tu equipo con tus permisos: revísalo («Ver Vagrantfile») si no lo has escrito tú.\n\n${vf.slice(0, 1200)}${vf.length > 1200 ? '\n…' : ''}`, buttons: ['Cancelar', 'Ejecutar'], defaultId: 0, cancelId: 0 });
+  if (r.response !== 1) return false;
+  ap[lab.id] = h; try { fs.mkdirSync(labBase(), { recursive: true }); escribeJSON(labAprobF(), ap); } catch {}
+  return true;
+}
+ipcMain.handle('lab:accion', async (e, id, accion, maquina) => {
+  if (!fromWin(e)) return { ok: false }; const lab = await labBusca(id); if (!lab) return { ok: false, msg: 'No encuentro ese laboratorio' };
+  let args; try { args = labMod.argsAccion(accion, maquina || ''); } catch (err) { return { ok: false, msg: String(err.message || err) }; }
+  if (maquina && !lab.maquinas.some(m => m.nombre === maquina)) return { ok: false, msg: 'Esa máquina no es de este laboratorio' };
+  const v = await labDetecta(false); if (!v.ruta) return { ok: false, msg: 'No encuentro Vagrant en este equipo' };
+  if (labEj.ocupado(id)) return { ok: false, msg: 'Ya hay una operación en marcha en este laboratorio' };
+  let prep; try { prep = labMod.prepara(labBase(), lab); } catch (err) { return { ok: false, msg: String(err.message || err) }; }
+  if (accion === 'destroy') {
+    const r = await dialog.showMessageBox(win, { type: 'warning', title: 'Destruir máquinas', message: `¿Destruir ${maquina ? 'la máquina «' + maquina + '»' : 'todas las máquinas'} de «${lab.titulo}»?`, detail: 'Se borran sus discos y todo lo que hayas hecho dentro. La próxima vez se crean de cero (la caja descargada se conserva).', buttons: ['Cancelar', 'Destruir'], defaultId: 0, cancelId: 0 });
+    if (r.response !== 1) return { ok: false, cancelado: true };
+  }
+  if (['up', 'reload', 'provision', 'resume'].includes(accion) && !(await labApruebaBrain(lab, prep.vagrantfile))) return { ok: false, cancelado: true };
+  if (accion === 'up') args.push('--provider', labProveedor(v));
+  labEj.lanza(id, v.ruta, prep.dir, args, { etiqueta: accion });
+  return { ok: true, editado: prep.editado };
+});
+ipcMain.handle('lab:comando', async (e, id, maquina, comando) => {
+  if (!fromWin(e)) return { ok: false }; const lab = await labBusca(id); if (!lab) return { ok: false, msg: 'No encuentro ese laboratorio' };
+  const m = lab.maquinas.find(x => x.nombre === maquina); if (!m) return { ok: false, msg: 'Esa máquina no es de este laboratorio' };
+  let args; try { args = labMod.argsComando(maquina, comando, m.windows); } catch (err) { return { ok: false, msg: String(err.message || err) }; }
+  const v = await labDetecta(false); if (!v.ruta) return { ok: false, msg: 'No encuentro Vagrant en este equipo' };
+  if (labEj.ocupado(id)) return { ok: false, msg: 'Ya hay una operación en marcha en este laboratorio' };
+  let prep; try { prep = labMod.prepara(labBase(), lab); } catch (err) { return { ok: false, msg: String(err.message || err) }; }
+  labEj.lanza(id, v.ruta, prep.dir, args, { etiqueta: 'comando' });
+  return { ok: true };
+});
+ipcMain.handle('lab:maquinas', async (e, id) => {
+  if (!fromWin(e)) return { ok: false }; const lab = await labBusca(id); if (!lab) return { ok: false, msg: 'No encuentro ese laboratorio' };
+  let dir; try { dir = labMod.carpeta(labBase(), id); } catch { return { ok: false }; }
+  const todas = Object.fromEntries(lab.maquinas.map(m => [m.nombre, 'not_created']));
+  if (!labMod.maquinasCreadas(dir).length) return { ok: true, estados: todas };
+  const v = await labDetecta(false); if (!v.ruta) return { ok: false, msg: 'No encuentro Vagrant en este equipo', estados: todas };
+  const r = await labExec(v.ruta, ['status', '--machine-readable'], 60000, dir);
+  const est = labMod.parseStatus(r.out); return { ok: !r.err || Object.keys(est).length > 0, estados: { ...todas, ...est }, msg: r.err ? labMod.limpiaAnsi(r.out).trim().split('\n').slice(-3).join(' ') : '' };
+});
+ipcMain.handle('lab:cancelar', (e, id) => (fromWin(e) ? { ok: labEj.cancela(id) } : { ok: false }));
+ipcMain.handle('lab:registro', (e, id) => (fromWin(e) ? { ok: true, texto: labEj.registro(id), ocupado: labEj.ocupado(id) } : { ok: false }));
+ipcMain.handle('lab:carpeta', async (e, id) => {
+  if (!fromWin(e)) return { ok: false };
+  if (!id) { fs.mkdirSync(labBase(), { recursive: true }); const err = await shell.openPath(labBase()); return err ? { ok: false, msg: err } : { ok: true }; }
+  const lab = await labBusca(id); if (!lab) return { ok: false, msg: 'No encuentro ese laboratorio' };
+  try { const { dir } = labMod.prepara(labBase(), lab); const err = await shell.openPath(dir); return err ? { ok: false, msg: err } : { ok: true }; } catch (err) { return { ok: false, msg: String(err.message || err) }; }
+});
+// Línea para la terminal integrada: entra en la carpeta y abre `vagrant ssh <máquina>` (o `vagrant rdp` en Windows; sin máquina, `vagrant status`)
+ipcMain.handle('lab:terminal', async (e, id, maquina) => {
+  if (!fromWin(e)) return { ok: false }; const lab = await labBusca(id); if (!lab) return { ok: false, msg: 'No encuentro ese laboratorio' };
+  const m = maquina ? lab.maquinas.find(x => x.nombre === maquina) : null; if (maquina && !m) return { ok: false, msg: 'Esa máquina no es de este laboratorio' };
+  try { const { dir } = labMod.prepara(labBase(), lab), v = await labDetecta(false); return { ok: true, linea: labMod.comandoTerminal(dir, v.ruta || 'vagrant', maquina || '', process.platform, !!(m && m.windows)) }; } catch (err) { return { ok: false, msg: String(err.message || err) }; }
+});
+// Laboratorios propios: se guardan validados en propios.json; al cambiarlos se regenera su Vagrantfile (salvo que lo hayas editado a mano)
+ipcMain.handle('lab:guardarPropio', (e, def) => {
+  if (!fromWin(e) || !def || typeof def !== 'object') return { ok: false };
+  const propios = labMod.leePropios(labBase()); let id = String(def.id || '');
+  const existe = propios.findIndex(p => p.id === id);
+  if (existe < 0) { const b = 'mio-' + (labMod.slug(def.titulo) || 'lab'); id = b; let n = 2; const usados = new Set([...labMod.LABS.map(l => l.id), ...propios.map(p => p.id)]); while (usados.has(id)) id = `${b}-${n++}`; }
+  if (existe >= 0 && labEj.ocupado(id)) return { ok: false, msg: 'Espera a que termine la operación en marcha' };
+  const [err, lab] = labMod.limpiaLab({ ...def, id }, 'propio'); if (err) return { ok: false, msg: err };
+  try { labMod.vagrantfile(lab); } catch (er) { return { ok: false, msg: String(er.message || er) }; }
+  const guardar = { id: lab.id, sigla: lab.sigla, titulo: lab.titulo, descripcion: lab.descripcion, maquinas: lab.maquinas, ejercicios: lab.ejercicios };
+  if (existe >= 0) propios[existe] = guardar; else propios.push(guardar);
+  try { fs.mkdirSync(labBase(), { recursive: true }); escribeJSON(path.join(labBase(), 'propios.json'), propios); } catch (er) { return { ok: false, msg: String(er.message || er) }; }
+  diag.info('laboratorio', `${existe >= 0 ? 'cambiado' : 'creado'} el laboratorio propio ${lab.id}`);
+  return { ok: true, id: lab.id };
+});
+ipcMain.handle('lab:borrarPropio', async (e, id) => {
+  if (!fromWin(e)) return { ok: false }; const propios = labMod.leePropios(labBase()), i = propios.findIndex(p => p.id === id); if (i < 0) return { ok: false, msg: 'Solo se pueden borrar los laboratorios propios' };
+  if (labEj.ocupado(id)) return { ok: false, msg: 'Espera a que termine la operación en marcha' };
+  let dir; try { dir = labMod.carpeta(labBase(), id); } catch { return { ok: false }; }
+  const vivas = labMod.maquinasCreadas(dir); if (vivas.length) return { ok: false, msg: `Destruye antes sus máquinas (${vivas.join(', ')}): si no, sus discos se quedarían huérfanos en el proveedor.` };
+  const r = await dialog.showMessageBox(win, { type: 'warning', title: 'Borrar laboratorio', message: `¿Borrar el laboratorio «${propios[i].titulo}»?`, detail: 'Se borran su definición y su carpeta (Vagrantfile y registro). No tiene máquinas creadas.', buttons: ['Cancelar', 'Borrar'], defaultId: 0, cancelId: 0 });
+  if (r.response !== 1) return { ok: false, cancelado: true };
+  propios.splice(i, 1); try { escribeJSON(path.join(labBase(), 'propios.json'), propios); fs.rmSync(dir, { recursive: true, force: true }); } catch (er) { return { ok: false, msg: String(er.message || er) }; }
+  return { ok: true };
+});
+app.on('before-quit', () => labEj.cancelaTodo());
+
 // ---- Estado respecto a GitHub (alimenta el LED) ----
 // ok = igual que origin · behind = hay commits nuevos en GitHub · ahead = hay cosas sin subir · err = sin conexión
 const estado = () => { const dir = vault; return dir ? enColaEn(dir, estadoGit, { state: 'err', msg: 'Se cambió de perfil' }) : Promise.resolve({ state: 'err', msg: 'Sin carpeta del Brain' }); };
@@ -1007,7 +1169,7 @@ function prueba_humo() {
     try {
       const js = (c) => win.webContents.executeJavaScript(c), esp = (ms) => new Promise(r => setTimeout(r, ms)); await esp(2500);
       const r = { apuntes: await js('notes.length'), arbol: await js("document.querySelectorAll('#tree .it').length"), pantallas: {} };
-      for (const [n, f] of [['inicio', 'home()'], ['notas', 'showNotas()'], ['preguntar', 'showPreguntar()'], ['ajustes', 'showAjustes()'], ['plan', 'showPlan()'], ['dudas', 'showDudas()'], ['estudiar', 'showStudy()'], ['horario', 'showHorario()'], ['avisos', 'showAvisos()'], ['dashboard', 'showDash()'], ['mensajes', 'showMensajes()']]) { await js(f); await esp(500); r.pantallas[n] = await js("document.querySelector('#doc').textContent.length"); }
+      for (const [n, f] of [['inicio', 'home()'], ['notas', 'showNotas()'], ['preguntar', 'showPreguntar()'], ['ajustes', 'showAjustes()'], ['plan', 'showPlan()'], ['dudas', 'showDudas()'], ['estudiar', 'showStudy()'], ['horario', 'showHorario()'], ['avisos', 'showAvisos()'], ['dashboard', 'showDash()'], ['mensajes', 'showMensajes()'], ['laboratorio', 'showLaboratorio()']]) { await js(f); await esp(500); r.pantallas[n] = await js("document.querySelector('#doc').textContent.length"); }
       await js("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }))"); await esp(200); r.paleta = await js("!!document.querySelector('.pal')");
       // BRAIN_HUMO_CAPTURAS=carpeta: guarda capturas del Horario (Semana y Mes) para revisarlas a ojo
       if (process.env.BRAIN_HUMO_CAPTURAS) {
@@ -1018,6 +1180,9 @@ function prueba_humo() {
         await modo('Mes'); await esp(1200); await foto('horario-mes');
         await js("(() => { const c = [...document.querySelectorAll('.hmcel')].find(x => x.querySelector('.hma')) || document.querySelector('.hmcel:not(.fuera)'); c && c.click(); })()"); await esp(400);
         await js("document.querySelector('#doc').scrollTop = 9999"); await esp(200); await foto('horario-mes-dia');
+        await js('showLaboratorio()'); await esp(2500); await js("document.querySelector('#doc').scrollTop = 0"); await foto('laboratorio-lista');
+        await js("labAbre('he-web')"); await esp(1500); await foto('laboratorio-detalle');
+        await js("(() => { const e = document.querySelector('.lab-ejs'); if (e) e.scrollIntoView(); })()"); await esp(300); await foto('laboratorio-ejercicios');
         await modo('Semana');
       }
       const vacias = Object.entries(r.pantallas).filter(([, n]) => !n).map(([k]) => k);

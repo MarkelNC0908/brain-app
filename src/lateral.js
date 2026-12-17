@@ -9,6 +9,7 @@ const LAT_ITEMS = {
   inicio: ['inicio', 'Inicio', ['notes'], () => $('#hbtn').click(), 'hbtn'],
   estudiar: ['estudiar', 'Estudiar', ['study'], () => $('#sbtn').click(), 'sbtn'],
   simulacros: ['simulacros', 'Simulacros', ['simulacros'], () => typeof showSimulacros === 'function' && showSimulacros()],
+  laboratorio: ['laboratorio', 'Laboratorio', ['laboratorio'], () => typeof showLaboratorio === 'function' && showLaboratorio()],
   plan: ['plan', 'Plan de examen', ['plan'], () => typeof showPlan === 'function' && showPlan()],
   dudas: ['dudas', 'Dudas', ['dudas'], () => typeof showDudas === 'function' && showDudas()],
   dashboard: ['dashboard', 'Dashboard', ['dash'], () => $('#dbtn').click(), 'dbtn'],
@@ -21,7 +22,7 @@ const LAT_ITEMS = {
   terminal: ['terminal', 'Terminal', [], () => $('#tbtn').click(), 'tbtn'],
   ajustes: ['ajustes', 'Ajustes', ['ajustes'], () => $('#setbtn').click(), 'setbtn']
 };
-const LAT_DEF = { orden: ['inicio', 'estudiar', 'simulacros', 'dashboard', 'horario', 'notas', 'mensajes', 'avisos', 'plan', 'dudas', 'preguntar', 'concentracion', 'terminal', 'ajustes'], mas: ['plan', 'dudas', 'preguntar', 'concentracion', 'terminal'] };
+const LAT_DEF = { orden: ['inicio', 'estudiar', 'simulacros', 'laboratorio', 'dashboard', 'horario', 'notas', 'mensajes', 'avisos', 'plan', 'dudas', 'preguntar', 'concentracion', 'terminal', 'ajustes'], mas: ['plan', 'dudas', 'preguntar', 'concentracion', 'terminal'] };
 let latMasAbierto = false;
 const latPlegado = () => document.body.classList.contains('lat-plegado');
 function latLee() { try { return localStorage.getItem(LAT_K) === 'plegado'; } catch { return false; } }
@@ -44,6 +45,7 @@ function latPliega(plegar) {
 
 function latBoton(id) {
   const [ic, txt, vistas, fn, de] = LAT_ITEMS[id];
+  if (id === 'laboratorio' && !(typeof labDisponible === 'function' && labDisponible())) return null;   // solo escritorio (en el móvil no hay Vagrant)
   const orig = de && document.getElementById(de); if (de && (!orig || orig.hidden || orig.style.display === 'none')) return null;   // p. ej. Mensajes o Terminal no están en el móvil
   const b = el('button', 'snav-it'); b.type = 'button'; b.dataset.id = id; b.dataset.v = vistas.join(' '); b.title = txt; b.setAttribute('aria-label', txt);
   const badge = el('b', 'snav-n'); badge.hidden = true;

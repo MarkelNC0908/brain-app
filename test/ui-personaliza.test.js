@@ -7,7 +7,7 @@ const { arranca, sleep } = require('./harness.js');
   let ok = 0, ko = 0; const t = (n, c) => { c ? ok++ : (ko++, console.log('FALLA', n)); };
   const $ = (s) => w.document.querySelector(s), $$ = (s) => [...w.document.querySelectorAll(s)], body = w.document.body, ev = (x, n) => x.dispatchEvent(new w.Event(n, { bubbles: true }));
   w.eval('showAjustes()'); await sleep(600);
-  t('sección del menú lateral', /Menú lateral/.test($('#aj-apar').textContent) && $$('.lat-cfg-f').length === 14);
+  t('sección del menú lateral', /Menú lateral/.test($('#aj-apar').textContent) && $$('.lat-cfg-f').length === 15);   // 15 accesos desde que existe Laboratorio
   t('sección de asignaturas', /Asignaturas/.test($('#aj-apar').textContent) && $$('.asig-cfg-f').length === 6);
   const fila = $$('.lat-cfg-f').find(f => /Preguntar/.test(f.textContent)), sel = fila.querySelector('select'); sel.value = 'vista'; ev(sel, 'change'); await sleep(100);
   t('Preguntar pasa a la vista', $('#snav > .snav-it[data-id="preguntar"]') && !$('.snav-masbox [data-id="preguntar"]'));
