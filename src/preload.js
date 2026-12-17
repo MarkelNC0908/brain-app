@@ -124,6 +124,7 @@ contextBridge.exposeInMainWorld('brain', {
   labAccion: (id, accion, maquina) => ipcRenderer.invoke('lab:accion', id, accion, maquina),
   labComando: (id, maquina, comando) => ipcRenderer.invoke('lab:comando', id, maquina, comando),
   labMaquinas: (id) => ipcRenderer.invoke('lab:maquinas', id),
+  labSubir: (id, maquina) => ipcRenderer.invoke('lab:subir', id, maquina),
   labCancelar: (id) => ipcRenderer.invoke('lab:cancelar', id),
   labRegistro: (id) => ipcRenderer.invoke('lab:registro', id),
   labCarpeta: (id) => ipcRenderer.invoke('lab:carpeta', id),

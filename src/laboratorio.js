@@ -10,11 +10,12 @@ const PROVEEDORES = {
   virtualbox: { nombre: 'VirtualBox', bin: { darwin: ['VBoxManage'], linux: ['VBoxManage'], win32: ['VBoxManage.exe'] }, extra: { win32: ['C:\\Program Files\\Oracle\\VirtualBox\\VBoxManage.exe'], darwin: ['/Applications/VirtualBox.app/Contents/MacOS/VBoxManage'] } },
   parallels: { nombre: 'Parallels Desktop', bin: { darwin: ['prlctl'] }, plugin: 'vagrant-parallels' },
   vmware_desktop: { nombre: 'VMware Fusion / Workstation', bin: { darwin: ['vmrun'], linux: ['vmrun'], win32: ['vmrun.exe'] }, extra: { darwin: ['/Applications/VMware Fusion.app/Contents/Library/vmrun'], win32: ['C:\\Program Files (x86)\\VMware\\VMware Workstation\\vmrun.exe', 'C:\\Program Files\\VMware\\VMware Workstation\\vmrun.exe'] }, plugin: 'vagrant-vmware-desktop' },
+  utm: { nombre: 'UTM', bin: { darwin: ['utmctl'] }, extra: { darwin: ['/Applications/UTM.app/Contents/MacOS/utmctl'] }, plugin: 'vagrant_utm' },
   libvirt: { nombre: 'libvirt / KVM', bin: { linux: ['virsh'] }, plugin: 'vagrant-libvirt' },
   hyperv: { nombre: 'Hyper-V', bin: { win32: ['vmms.exe'] }, extra: { win32: ['C:\\Windows\\System32\\vmms.exe'] } },
 };
 // Orden de preferencia cuando el proveedor está en «automático»: el gratuito y más probado primero
-const PREFERENCIA = { darwin: ['virtualbox', 'parallels', 'vmware_desktop'], win32: ['virtualbox', 'hyperv', 'vmware_desktop'], linux: ['virtualbox', 'libvirt', 'vmware_desktop'] };
+const PREFERENCIA = { darwin: ['virtualbox', 'parallels', 'vmware_desktop', 'utm'], win32: ['virtualbox', 'hyperv', 'vmware_desktop'], linux: ['virtualbox', 'libvirt', 'vmware_desktop'] };
 const archDe = (a = process.arch) => (a === 'arm64' ? 'arm64' : 'amd64');
 
 // Rutas en las que se busca un ejecutable: el PATH más las carpetas de Homebrew (una app abierta desde el Finder no ve el PATH de la terminal)
@@ -62,7 +63,20 @@ const ipOk = (ip) => /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.test(ip || '
 const entero = (v, min, max, def) => { const n = parseInt(v, 10); return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : def; };
 const MAX_SCRIPT = 64 * 1024;
 
+function limpiaPuertos(lista, nombre) {
+  const puertos = [];
+  for (const p of Array.isArray(lista) ? lista : []) {
+    const g = parseInt(Array.isArray(p) ? p[0] : p && p.guest, 10), h = parseInt(Array.isArray(p) ? p[1] : p && p.host, 10);
+    if (!(g >= 1 && g <= 65535) || !(h >= 1024 && h <= 65535)) return [`${nombre}: puerto no válido (el del equipo debe ser 1024-65535)`];
+    puertos.push([g, h]);
+  }
+  return [null, puertos];
+}
 // Comprueba una máquina y devuelve [error] o [null, máquina limpia]
+function limpiaScript(s, nombre) {
+  const script = typeof s === 'string' ? s.replace(/\r\n?/g, '\n') : '';
+  return script.length > MAX_SCRIPT ? [`${nombre}: un script de aprovisionamiento pasa de 64 KB`] : [null, script];
+}
 function limpiaMaquina(m, i = 0) {
   if (!m || typeof m !== 'object') return [`máquina ${i + 1}: vacía`];
   const nombre = String(m.nombre || '').trim().toLowerCase();
@@ -71,38 +85,63 @@ function limpiaMaquina(m, i = 0) {
   if (!BOXES[box] && !BOX_RE.test(box)) return [`${nombre}: la caja «${box.slice(0, 60)}» debe ser un alias (${Object.keys(BOXES).join(', ')}) o «usuario/caja» de Vagrant Cloud`];
   const ip = String(m.ip || '').trim(); if (ip && !ipOk(ip)) return [`${nombre}: IP «${ip.slice(0, 40)}» no válida`];
   const ips = (Array.isArray(m.ips) ? m.ips : []).map(x => String(x).trim()).filter(Boolean); const mala = ips.find(x => !ipOk(x)); if (mala) return [`${nombre}: IP «${mala.slice(0, 40)}» no válida`];
-  const puertos = [];
-  for (const p of Array.isArray(m.puertos) ? m.puertos : []) {
-    const g = parseInt(Array.isArray(p) ? p[0] : p && p.guest, 10), h = parseInt(Array.isArray(p) ? p[1] : p && p.host, 10);
-    if (!(g >= 1 && g <= 65535) || !(h >= 1024 && h <= 65535)) return [`${nombre}: puerto no válido (el del equipo debe ser 1024-65535)`]; puertos.push([g, h]);
-  }
-  const script = typeof m.script === 'string' ? m.script.replace(/\r\n?/g, '\n') : '';
-  if (script.length > MAX_SCRIPT) return [`${nombre}: el script de aprovisionamiento pasa de 64 KB`];
+  const [ep, puertos] = limpiaPuertos(m.puertos, nombre); if (ep) return [ep];
+  const [e1, script] = limpiaScript(m.script, nombre); if (e1) return [e1];
+  // Pasos extra: scripts que van después del principal; `reiniciar` reinicia la máquina al acabar ese paso (p. ej. tras crear un dominio)
+  const pasos = [];
+  for (const p of (Array.isArray(m.pasos) ? m.pasos : []).slice(0, 6)) { const [e2, s2] = limpiaScript(p && p.script, nombre); if (e2) return [e2]; if (s2.trim()) pasos.push({ script: s2, reiniciar: !!(p && p.reiniciar) }); }
   const B = BOXES[box];
-  return [null, { nombre, box, ip, ips, puertos, ram: entero(m.ram, 256, 32768, 1024), cpus: entero(m.cpus, 1, 16, 1), script, gui: !!m.gui, windows: !!(m.windows || (B && B.windows)) }];
+  return [null, { nombre, box, ip, ips, puertos, ram: entero(m.ram, 256, 32768, 1024), cpus: entero(m.cpus, 1, 16, 1), script, pasos, gui: !!m.gui, windows: !!(m.windows || (B && B.windows)) }];
+}
+// Máquina de un laboratorio de imágenes: una ISO, una OVA o un ZIP con la máquina, que se descarga y se crea directamente en VirtualBox
+const FICH_RE = /^[\w][\w.-]{0,120}$/, OSTYPE_RE = /^[\w]{2,40}$/;
+function limpiaImagen(m, i = 0) {
+  if (!m || typeof m !== 'object') return [`máquina ${i + 1}: vacía`];
+  const nombre = String(m.nombre || '').trim().toLowerCase(); if (!NOMBRE_RE.test(nombre)) return [`máquina ${i + 1}: nombre no válido`];
+  const im = m.imagen || {}; let url;
+  try { url = new URL(String(im.url || '')); } catch { return [`${nombre}: falta la dirección de descarga`]; }
+  if (url.protocol !== 'https:') return [`${nombre}: la descarga debe ser https`];
+  const fichero = String(im.fichero || ''); if (!FICH_RE.test(fichero) || !/\.(iso|ova|ovf|zip)$/i.test(fichero)) return [`${nombre}: el fichero debe ser .iso, .ova o .zip`];
+  const [ep, puertos] = limpiaPuertos(m.puertos, nombre); if (ep) return [ep];
+  return [null, { nombre, box: 'imagen', imagen: { url: url.href, fichero, tam: entero(im.tam, 0, 64 * 1024 ** 3, 0), formato: fichero.split('.').pop().toLowerCase() }, ostype: OSTYPE_RE.test(m.ostype || '') ? m.ostype : 'Linux', ram: entero(m.ram, 256, 16384, 1024), cpus: entero(m.cpus, 1, 8, 1), arch: 'amd64', ip: '', ips: [], puertos, script: '', pasos: [], windows: false }];
 }
 function limpiaLab(def, origen = 'catalogo') {
   if (!def || typeof def !== 'object') return ['laboratorio vacío'];
   const id = String(def.id || '').trim().toLowerCase(); if (!ID_RE.test(id)) return [`identificador «${String(def.id || '').slice(0, 60)}» no válido`];
   const titulo = String(def.titulo || '').trim().slice(0, 120); if (!titulo) return ['falta el título'];
+  const tipo = def.tipo === 'imagenes' ? 'imagenes' : 'vagrant';
   const ms = Array.isArray(def.maquinas) ? def.maquinas : []; if (!ms.length) return ['el laboratorio no tiene máquinas']; if (ms.length > 8) return ['como mucho 8 máquinas por laboratorio'];
   const maquinas = [];
-  for (let i = 0; i < ms.length; i++) { const [err, m] = limpiaMaquina(ms[i], i); if (err) return [err]; if (maquinas.some(x => x.nombre === m.nombre)) return [`hay dos máquinas llamadas «${m.nombre}»`]; maquinas.push(m); }
-  const ejercicios = (Array.isArray(def.ejercicios) ? def.ejercicios : []).slice(0, 60).map(e => ({ titulo: String(e && e.titulo || '').slice(0, 160), texto: String(e && e.texto || '').slice(0, 2000), maquina: maquinas.some(m => m.nombre === (e && e.maquina)) ? e.maquina : '', comando: String(e && e.comando || '').slice(0, 4000) })).filter(e => e.titulo);
-  return [null, { id, origen, sigla: String(def.sigla || 'general').toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 20) || 'general', titulo, descripcion: String(def.descripcion || '').slice(0, 2000), aviso: String(def.aviso || '').slice(0, 600), apunte: String(def.apunte || '').slice(0, 120), maquinas, ejercicios, ruta: def.ruta || '', vagrantfile: def.vagrantfile || '' }];
+  for (let i = 0; i < ms.length; i++) { const [err, m] = (tipo === 'imagenes' ? limpiaImagen : limpiaMaquina)(ms[i], i); if (err) return [err]; if (maquinas.some(x => x.nombre === m.nombre)) return [`hay dos máquinas llamadas «${m.nombre}»`]; maquinas.push(m); }
+  const ejercicios = (Array.isArray(def.ejercicios) ? def.ejercicios : []).slice(0, 60).map(e => ({ titulo: String(e && e.titulo || '').slice(0, 160), texto: String(e && e.texto || '').slice(0, 2000), maquina: tipo === 'vagrant' && maquinas.some(m => m.nombre === (e && e.maquina)) ? e.maquina : '', comando: String(e && e.comando || '').slice(0, 4000) })).filter(e => e.titulo);
+  return [null, { id, origen, tipo, sigla: String(def.sigla || 'general').toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 20) || 'general', titulo, descripcion: String(def.descripcion || '').slice(0, 2000), aviso: String(def.aviso || '').slice(0, 600), apunte: String(def.apunte || '').slice(0, 120), maquinas, ejercicios, ruta: def.ruta || '', vagrantfile: def.vagrantfile || '' }];
 }
 
+// Caja real para un alias según el proveedor y la arquitectura del equipo: la primera que exista para los dos; si ninguna, la primera (y avisa)
+function cajaPara(alias, { arch = archDe(), proveedor = 'virtualbox' } = {}) {
+  const B = BOXES[alias]; if (!B) return { box: alias, ok: true, soporte: null };
+  const c = B.cajas.find(x => (x.soporte[proveedor] || []).includes(arch));
+  return c ? { ...c, ok: true } : { ...B.cajas[0], ok: false };
+}
+const nomArch = (a) => (a === 'arm64' ? 'ARM (Mac con chip M)' : 'Intel/AMD');
 // ¿Funciona en este equipo? Avisa de arquitectura y proveedor, sin impedir que se intente
 function compatibilidad(lab, { arch = archDe(), proveedor = 'virtualbox' } = {}) {
-  const motivos = [];
+  const motivos = [], notas = [];
+  if (lab.tipo === 'imagenes') {
+    if (arch !== 'amd64') motivos.push(`Estas imágenes son de 32/64 bits Intel/AMD: VirtualBox no las arranca en ${nomArch(arch)}. Úsalas en un equipo Windows o Linux con procesador Intel/AMD.`);
+    if (proveedor !== 'virtualbox') motivos.push('Estas máquinas se crean directamente en VirtualBox (aunque elijas otro proveedor para Vagrant).');
+    return { ok: !motivos.length, motivos, notas };
+  }
   for (const m of lab.maquinas || []) {
     const B = BOXES[m.box]; if (!B) continue;
-    const alt = (proveedor === 'libvirt' || proveedor === 'hyperv') && B[proveedor], box = alt || B.defecto;
-    const archs = alt ? ['amd64'] : (B.arch || ['amd64', 'arm64']);   // las cajas generic/* de libvirt e Hyper-V solo existen para Intel/AMD
-    if (!archs.includes(arch)) motivos.push(`${m.nombre}: la caja ${box} no existe para ${arch === 'arm64' ? 'ARM (Mac con chip M)' : 'Intel/AMD'}`);
-    if (B.proveedores && !B.proveedores.includes(proveedor)) motivos.push(`${m.nombre}: la caja ${box} no funciona con ${(PROVEEDORES[proveedor] || {}).nombre || proveedor}`);
+    const c = cajaPara(m.box, { arch, proveedor });
+    if (!c.ok) {
+      const conArch = B.cajas.filter(x => Object.values(x.soporte).some(a => a.includes(arch)));
+      const provs = [...new Set(conArch.flatMap(x => Object.keys(x.soporte).filter(p => x.soporte[p].includes(arch))))].map(p => (PROVEEDORES[p] || {}).nombre || p);
+      motivos.push(`${m.nombre}: ${B.nombre} no tiene caja para ${(PROVEEDORES[proveedor] || {}).nombre || proveedor} en ${nomArch(arch)}` + (provs.length ? ` (sí con ${provs.join(', ')})` : ''));
+    } else if (c.nota) notas.push(`${m.nombre}: ${c.nota}`);
   }
-  return { ok: !motivos.length, motivos };
+  return { ok: !motivos.length, motivos, notas };
 }
 const ramTotal = (lab) => (lab.maquinas || []).reduce((s, m) => s + (m.ram || 0), 0);
 
@@ -113,24 +152,29 @@ function heredoc(script) {
   if (script.split('\n').some(l => l.trim() === t)) throw new Error('el script contiene la marca de fin del heredoc');
   return `<<-'${t}'\n${script.replace(/\s+$/, '')}\n${t}`;
 }
-function vagrantfile(lab) {
-  const L = [`# Laboratorio «${String(lab.titulo).replace(/\n/g, ' ')}» (${lab.id}) · generado por la app Brain`,
+// opts: { arch, proveedor } del equipo, para elegir la caja de cada máquina
+function vagrantfile(lab, opts = {}) {
+  const arch = opts.arch || archDe(), proveedor = opts.proveedor || 'virtualbox';
+  const L = [`# Laboratorio «${String(lab.titulo).replace(/\n/g, ' ')}» (${lab.id}) · generado por la app Brain para ${(PROVEEDORES[proveedor] || {}).nombre || proveedor} en ${nomArch(arch)}`,
     '# Si editas este fichero a mano, Brain lo respeta y deja de regenerarlo (botón «Restaurar» para volver al original).',
     '# Las máquinas solo están en la red privada de tu equipo; los puertos reenviados escuchan en 127.0.0.1.',
     'Vagrant.configure("2") do |config|', '  config.vm.box_check_update = false', '  config.vm.synced_folder ".", "/vagrant", disabled: true'];
   for (const m of lab.maquinas) {
-    const B = BOXES[m.box], q = (s) => rb(s), vmName = `brain-${lab.id}-${m.nombre}`.slice(0, 60);
-    L.push('', `  config.vm.define ${q(m.nombre)} do |m|`, `    m.vm.box = ${q(B ? B.defecto : m.box)}`, `    m.vm.hostname = ${q(m.nombre)}`);
-    if (m.windows) L.push('    m.vm.guest = :windows', '    m.vm.communicator = "winrm"', '    m.vm.boot_timeout = 900');
+    const c = cajaPara(m.box, { arch, proveedor }), q = (s) => rb(s), vmName = `brain-${lab.id}-${m.nombre}`.slice(0, 60);
+    L.push('', `  config.vm.define ${q(m.nombre)} do |m|`, `    m.vm.box = ${q(c.box)}`, `    m.vm.hostname = ${q(m.nombre)}`);
+    if (m.windows) L.push('    m.vm.guest = :windows', '    m.vm.communicator = "winrm"', '    m.vm.boot_timeout = 1200');
     if (m.ip) L.push(`    m.vm.network "private_network", ip: ${q(m.ip)}`);
     for (const ip of m.ips || []) L.push(`    m.vm.network "private_network", ip: ${q(ip)}`);
     for (const [g, h] of m.puertos || []) L.push(`    m.vm.network "forwarded_port", guest: ${g | 0}, host: ${h | 0}, host_ip: "127.0.0.1", auto_correct: true`);
     L.push(`    m.vm.provider "virtualbox" do |p|`, `      p.name = ${q(vmName)}`, `      p.memory = ${m.ram | 0}`, `      p.cpus = ${m.cpus | 0}`, `      p.gui = ${m.gui ? 'true' : 'false'}`, '    end');
     L.push(`    m.vm.provider "parallels" do |p|`, `      p.name = ${q(vmName)}`, `      p.memory = ${m.ram | 0}`, `      p.cpus = ${m.cpus | 0}`, '    end');
     L.push(`    m.vm.provider "vmware_desktop" do |p|`, `      p.vmx["memsize"] = "${m.ram | 0}"`, `      p.vmx["numvcpus"] = "${m.cpus | 0}"`, `      p.gui = ${m.gui ? 'true' : 'false'}`, '    end');
-    L.push(`    m.vm.provider "libvirt" do |p, o|`, `      p.memory = ${m.ram | 0}`, `      p.cpus = ${m.cpus | 0}`); if (B && B.libvirt) L.push(`      o.vm.box = ${q(B.libvirt)}`); L.push('    end');
-    L.push(`    m.vm.provider "hyperv" do |p, o|`, `      p.vmname = ${q(vmName)}`, `      p.memory = ${m.ram | 0}`, `      p.cpus = ${m.cpus | 0}`); if (B && B.hyperv) L.push(`      o.vm.box = ${q(B.hyperv)}`); L.push('    end');
-    if (m.script && m.script.trim()) L.push(`    m.vm.provision "shell", name: ${q('brain-' + m.nombre)}, privileged: true, inline: ${heredoc(m.script)}`);
+    L.push(`    m.vm.provider "utm" do |p|`, `      p.memory = ${m.ram | 0}`, `      p.cpus = ${m.cpus | 0}`, '    end');
+    L.push(`    m.vm.provider "libvirt" do |p|`, `      p.memory = ${m.ram | 0}`, `      p.cpus = ${m.cpus | 0}`, '    end');
+    L.push(`    m.vm.provider "hyperv" do |p|`, `      p.vmname = ${q(vmName)}`, `      p.memory = ${m.ram | 0}`, `      p.cpus = ${m.cpus | 0}`, '    end');
+    const principal = [c.extra || '', m.script || ''].filter(x => x.trim()).join('\n');
+    if (principal.trim()) L.push(`    m.vm.provision "shell", name: ${q('brain-' + m.nombre)}, privileged: true, inline: ${heredoc(principal)}`);
+    (m.pasos || []).forEach((p, i) => L.push(`    m.vm.provision "shell", name: ${q('brain-' + m.nombre + '-' + (i + 2))}, privileged: true${p.reiniciar ? ', reboot: true' : ''}, inline: ${heredoc(p.script)}`));
     L.push('  end');
   }
   L.push('end', '');
@@ -180,9 +224,10 @@ function comandoTerminal(dir, vagrant, maquina, plat = process.platform, windows
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 function carpeta(base, id) { if (!ID_RE.test(id)) throw new Error('laboratorio no válido'); return path.join(base, id); }
 // Escribe el Vagrantfile si no existe o si sigue siendo el que escribió la app; si lo has editado a mano, lo deja (editado: true)
-function prepara(base, lab, { restaurar = false } = {}) {
+function prepara(base, lab, { restaurar = false, arch, proveedor } = {}) {
   const dir = carpeta(base, lab.id); fs.mkdirSync(dir, { recursive: true });
-  const vf = lab.vagrantfile || vagrantfile(lab), f = path.join(dir, 'Vagrantfile'), meta = path.join(dir, '.brain-lab.json');
+  if (lab.tipo === 'imagenes') return { dir, editado: false, vagrantfile: '' };   // las imágenes no usan Vagrantfile
+  const vf = lab.vagrantfile || vagrantfile(lab, { arch, proveedor }), f = path.join(dir, 'Vagrantfile'), meta = path.join(dir, '.brain-lab.json');
   let anterior = null; try { anterior = JSON.parse(fs.readFileSync(meta, 'utf8')); } catch {}
   let actual = null; try { actual = fs.readFileSync(f, 'utf8'); } catch {}
   const editado = actual != null && (!anterior || sha(actual) !== anterior.sha) && actual !== vf;
@@ -214,26 +259,44 @@ class Ejecutor {
   ocupado(id) { return this.procesos.has(id); }
   registro(id) { return this.registros.get(id) || ''; }
   anota(id, txt) { const r = (this.registro(id) + txt); this.registros.set(id, r.length > 200000 ? r.slice(-150000) : r); this.alSalida(id, txt); }
-  // args ya validados por quien llama. Devuelve una promesa con { code, salida } y emite la salida a trozos.
-  lanza(id, vagrant, dir, args, { etiqueta = args[0] } = {}) {
-    if (this.procesos.has(id)) return Promise.resolve({ ok: false, msg: 'Ya hay una operación en marcha en este laboratorio' });
+  // Un programa hijo: promesa con { code, salida, err }. No toca el mapa de operaciones (lo hace quien lo llama).
+  _hijo(id, bin, args, dir, info) {
     return new Promise((res) => {
       let p, salida = '';
-      try { p = this.spawn(vagrant, [...args, '--no-color'], { cwd: dir, env: this.entorno(), windowsHide: true }); }
-      catch (err) { const msg = String(err.message || err); this.anota(id, `\n✗ No se pudo ejecutar vagrant: ${msg}\n`); return res({ ok: false, code: -1, msg }); }
-      this.procesos.set(id, { p, etiqueta, cancelado: 0 });
-      this.anota(id, `\n$ vagrant ${args.join(' ')}\n`);
+      try { p = this.spawn(bin, args, { cwd: dir, env: this.entorno(), windowsHide: true }); }
+      catch (err) { return res({ code: -1, salida, err }); }
+      if (info) info.hijo = p;
+      this.anota(id, `\n$ ${require('path').basename(String(bin)).replace(/\.exe$/i, '')} ${args.join(' ')}\n`);
       const lee = (d) => { const t = limpiaAnsi(d.toString()); salida += t; if (salida.length > 400000) salida = salida.slice(-300000); this.anota(id, t); };
       p.stdout && p.stdout.on('data', lee); p.stderr && p.stderr.on('data', lee);
-      let fin = false; const acaba = (code, err) => {
-        if (fin) return; fin = true; const info = this.procesos.get(id); this.procesos.delete(id);
-        const cancelado = !!(info && info.cancelado);
-        if (err) this.anota(id, `\n✗ ${err.code === 'ENOENT' ? 'No encuentro vagrant: instálalo o revisa la ruta' : String(err.message || err)}\n`);
-        else this.anota(id, cancelado ? '\n■ Cancelado\n' : code === 0 ? '\n✓ Hecho\n' : `\n✗ vagrant terminó con código ${code}\n`);
-        const r = { ok: !err && code === 0, code: err ? -1 : code, cancelado, salida, msg: err ? String(err.message || err) : '' }; this.alSalir(id, etiqueta, r); res(r);
-      };
+      let fin = false; const acaba = (code, err) => { if (fin) return; fin = true; if (info && info.hijo === p) info.hijo = null; res({ code, salida, err }); };
       p.on('error', (err) => acaba(-1, err)); p.on('close', (code) => acaba(code == null ? -1 : code));
     });
+  }
+  _cierra(id, etiqueta, info, r) {
+    this.procesos.delete(id);
+    const cancelado = !!info.cancelado;
+    if (r.err) this.anota(id, `\n✗ ${r.err.code === 'ENOENT' ? 'No encuentro el programa (ENOENT): instálalo o revisa la ruta' : String(r.err.message || r.err)}\n`);
+    else this.anota(id, cancelado ? '\n■ Cancelado\n' : r.code === 0 ? '\n✓ Hecho\n' : `\n✗ terminó con código ${r.code}\n`);
+    const out = { ok: !r.err && r.code === 0, code: r.err ? -1 : r.code, cancelado, salida: r.salida || '', msg: r.err ? String(r.err.message || r.err) : '' };
+    this.alSalir(id, etiqueta, out); return out;
+  }
+  // args ya validados por quien llama. Devuelve una promesa con { ok, code, salida } y emite la salida a trozos.
+  async lanza(id, vagrant, dir, args, { etiqueta = args[0], sinColor = false } = {}) {
+    if (this.procesos.has(id)) return { ok: false, msg: 'Ya hay una operación en marcha en este laboratorio' };
+    const info = { etiqueta, cancelado: 0, hijo: null, abort: null, p: { kill: (sig) => { if (info.hijo) info.hijo.kill(sig); } } }; this.procesos.set(id, info);
+    const r = await this._hijo(id, vagrant, sinColor ? args : [...args, '--no-color'], dir, info);
+    return this._cierra(id, etiqueta, info, r);
+  }
+  // Operación hecha de varios pasos (descargar, descomprimir, crear la máquina…). `fn(ctx)` recibe
+  // { anota, ejecuta(bin, args, dir) → {code, salida}, cancelado() } y devuelve { code } o lanza un error.
+  async corre(id, etiqueta, fn) {
+    if (this.procesos.has(id)) return { ok: false, msg: 'Ya hay una operación en marcha en este laboratorio' };
+    const info = { etiqueta, cancelado: 0, hijo: null, abort: new AbortController(), p: null };
+    info.p = { kill: (sig) => { info.abort.abort(); if (info.hijo) info.hijo.kill(sig); } }; this.procesos.set(id, info);
+    const ctx = { anota: (t) => this.anota(id, t), signal: info.abort.signal, cancelado: () => info.cancelado > 0, ejecuta: (bin, args, dir) => this._hijo(id, bin, args, dir, info) };
+    let r; try { const x = await fn(ctx); r = { code: x && x.code != null ? x.code : 0, salida: '' }; } catch (err) { r = { code: -1, salida: '', err: info.cancelado ? null : err }; if (info.cancelado) r.code = 1; }
+    return this._cierra(id, etiqueta, info, r);
   }
   // Primera vez: interrumpe (vagrant deja las máquinas en un estado coherente); segunda: lo mata
   cancela(id) {

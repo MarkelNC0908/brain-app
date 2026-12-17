@@ -865,6 +865,9 @@ async function labDetecta(forzar) {
   return labVag;
 }
 const labProveedor = (v) => labMod.eligeProveedor(labLeeAjustes().proveedor, v.proveedores);
+const labImg = require('./lab-imagenes');   // laboratorios de ISO/OVA/ZIP en VirtualBox
+const labPrep = (lab, v, extra) => labMod.prepara(labBase(), lab, { arch: labMod.archDe(), proveedor: labProveedor(v), ...extra });   // el Vagrantfile se genera para el proveedor y la arquitectura de este equipo
+const labVBox = (v) => ((v.proveedores || []).find(p => p.id === 'virtualbox') || {}).ruta || '';
 ipcMain.handle('lab:estado', async (e, forzar) => {
   if (!fromWin(e)) return { ok: false };
   const v = await labDetecta(!!forzar), aj = labLeeAjustes();
@@ -897,17 +900,19 @@ ipcMain.handle('lab:catalogo', async (e) => {
   if (!fromWin(e)) return { ok: false, labs: [] };
   const v = await labDetecta(false), prov = labProveedor(v), arch = labMod.archDe();
   let labs; try { labs = await labTodos(); } catch (err) { return { ok: false, msg: String(err.message || err), labs: [] }; }
+  const vb = labVBox(v); let vmsVB = new Set(); if (vb && labs.some(l => l.tipo === 'imagenes')) vmsVB = labImg.vmsDe((await labExec(vb, ['list', 'vms'], 20000)).out);
   return { ok: true, areas: labMod.AREAS, labs: labs.map(l => {
     let dir = ''; try { dir = labMod.carpeta(labBase(), l.id); } catch {}
-    const creadas = dir ? labMod.maquinasCreadas(dir) : [];
-    return { ...l, vagrantfile: undefined, ram: labMod.ramTotal(l), compat: l.origen === 'brain' ? { ok: true, motivos: [] } : labMod.compatibilidad(l, { arch, proveedor: prov }), creadas, ocupado: labEj.ocupado(l.id),
-      maquinas: l.maquinas.map(m => ({ nombre: m.nombre, box: m.box, caja: (labMod.BOXES[m.box] || {}).nombre || m.box, ip: m.ip, ips: m.ips, puertos: m.puertos, ram: m.ram, cpus: m.cpus, windows: !!m.windows, script: l.origen !== 'brain' ? m.script : undefined })) };
+    const creadas = l.tipo === 'imagenes' ? l.maquinas.filter(m => vmsVB.has(labImg.nombreVM(l.id, m.nombre))).map(m => m.nombre) : (dir ? labMod.maquinasCreadas(dir) : []);
+    return { ...l, vagrantfile: undefined, ram: labMod.ramTotal(l), compat: l.origen === 'brain' ? { ok: true, motivos: [], notas: [] } : labMod.compatibilidad(l, { arch, proveedor: prov }), creadas, ocupado: labEj.ocupado(l.id),
+      maquinas: l.maquinas.map(m => ({ nombre: m.nombre, box: m.box, imagen: m.imagen ? { fichero: m.imagen.fichero, tam: m.imagen.tam, formato: m.imagen.formato } : undefined, caja: m.imagen ? m.imagen.fichero : ((labMod.BOXES[m.box] || {}).nombre || m.box), ip: m.ip, ips: m.ips, puertos: m.puertos, ram: m.ram, cpus: m.cpus, windows: !!m.windows, gui: !!m.gui, pasos: l.origen !== 'brain' ? m.pasos : undefined, ostype: m.ostype, script: l.origen !== 'brain' ? m.script : undefined })) };
   }) };
 });
 ipcMain.handle('lab:vagrantfile', async (e, id, restaurar) => {
   if (!fromWin(e)) return { ok: false }; const lab = await labBusca(id); if (!lab) return { ok: false, msg: 'No encuentro ese laboratorio' };
   if (restaurar && labEj.ocupado(id)) return { ok: false, msg: 'Espera a que termine la operación en marcha' };
-  try { const r = labMod.prepara(labBase(), lab, { restaurar: !!restaurar }); return { ok: true, ...r }; } catch (err) { return { ok: false, msg: String(err.message || err) }; }
+  if (lab.tipo === 'imagenes') return { ok: false, msg: 'Este laboratorio usa imágenes de VirtualBox, no un Vagrantfile' };
+  try { const v = await labDetecta(false), r = labPrep(lab, v, { restaurar: !!restaurar }); return { ok: true, ...r }; } catch (err) { return { ok: false, msg: String(err.message || err) }; }
 });
 // Un Vagrantfile que viene del Brain es código Ruby que se ejecuta en tu equipo: la primera vez (y cada vez que cambie) se pide confirmación
 async function labApruebaBrain(lab, vf) {
@@ -922,11 +927,12 @@ async function labApruebaBrain(lab, vf) {
 }
 ipcMain.handle('lab:accion', async (e, id, accion, maquina) => {
   if (!fromWin(e)) return { ok: false }; const lab = await labBusca(id); if (!lab) return { ok: false, msg: 'No encuentro ese laboratorio' };
+  if (lab.tipo === 'imagenes') return labAccionImagen(lab, accion, maquina);
   let args; try { args = labMod.argsAccion(accion, maquina || ''); } catch (err) { return { ok: false, msg: String(err.message || err) }; }
   if (maquina && !lab.maquinas.some(m => m.nombre === maquina)) return { ok: false, msg: 'Esa máquina no es de este laboratorio' };
   const v = await labDetecta(false); if (!v.ruta) return { ok: false, msg: 'No encuentro Vagrant en este equipo' };
   if (labEj.ocupado(id)) return { ok: false, msg: 'Ya hay una operación en marcha en este laboratorio' };
-  let prep; try { prep = labMod.prepara(labBase(), lab); } catch (err) { return { ok: false, msg: String(err.message || err) }; }
+  let prep; try { prep = labPrep(lab, v); } catch (err) { return { ok: false, msg: String(err.message || err) }; }
   if (accion === 'destroy') {
     const r = await dialog.showMessageBox(win, { type: 'warning', title: 'Destruir máquinas', message: `¿Destruir ${maquina ? 'la máquina «' + maquina + '»' : 'todas las máquinas'} de «${lab.titulo}»?`, detail: 'Se borran sus discos y todo lo que hayas hecho dentro. La próxima vez se crean de cero (la caja descargada se conserva).', buttons: ['Cancelar', 'Destruir'], defaultId: 0, cancelId: 0 });
     if (r.response !== 1) return { ok: false, cancelado: true };
@@ -938,11 +944,12 @@ ipcMain.handle('lab:accion', async (e, id, accion, maquina) => {
 });
 ipcMain.handle('lab:comando', async (e, id, maquina, comando) => {
   if (!fromWin(e)) return { ok: false }; const lab = await labBusca(id); if (!lab) return { ok: false, msg: 'No encuentro ese laboratorio' };
+  if (lab.tipo === 'imagenes') return { ok: false, msg: 'Estas máquinas no tienen consola de Vagrant: se manejan en su ventana de VirtualBox' };
   const m = lab.maquinas.find(x => x.nombre === maquina); if (!m) return { ok: false, msg: 'Esa máquina no es de este laboratorio' };
   let args; try { args = labMod.argsComando(maquina, comando, m.windows); } catch (err) { return { ok: false, msg: String(err.message || err) }; }
   const v = await labDetecta(false); if (!v.ruta) return { ok: false, msg: 'No encuentro Vagrant en este equipo' };
   if (labEj.ocupado(id)) return { ok: false, msg: 'Ya hay una operación en marcha en este laboratorio' };
-  let prep; try { prep = labMod.prepara(labBase(), lab); } catch (err) { return { ok: false, msg: String(err.message || err) }; }
+  let prep; try { prep = labPrep(lab, v); } catch (err) { return { ok: false, msg: String(err.message || err) }; }
   labEj.lanza(id, v.ruta, prep.dir, args, { etiqueta: 'comando' });
   return { ok: true };
 });
@@ -950,10 +957,57 @@ ipcMain.handle('lab:maquinas', async (e, id) => {
   if (!fromWin(e)) return { ok: false }; const lab = await labBusca(id); if (!lab) return { ok: false, msg: 'No encuentro ese laboratorio' };
   let dir; try { dir = labMod.carpeta(labBase(), id); } catch { return { ok: false }; }
   const todas = Object.fromEntries(lab.maquinas.map(m => [m.nombre, 'not_created']));
+  if (lab.tipo === 'imagenes') {
+    const v0 = await labDetecta(false), vb = labVBox(v0); if (!vb) return { ok: false, msg: 'No encuentro VirtualBox en este equipo', estados: todas };
+    const vms = labImg.vmsDe((await labExec(vb, ['list', 'vms'], 20000)).out), estados = {}, descargados = {};
+    for (const m of lab.maquinas) {
+      const n = labImg.nombreVM(id, m.nombre); descargados[m.nombre] = fs.existsSync(path.join(labImg.dirImagenes(dir), m.imagen.fichero));
+      if (!vms.has(n)) { estados[m.nombre] = 'not_created'; continue; }
+      const st = labImg.estadoDe((await labExec(vb, ['showvminfo', n, '--machinereadable'], 20000)).out); estados[m.nombre] = labImg.ESTADO_IMG[st] || st || 'unknown';
+    }
+    return { ok: true, estados, descargados };
+  }
   if (!labMod.maquinasCreadas(dir).length) return { ok: true, estados: todas };
   const v = await labDetecta(false); if (!v.ruta) return { ok: false, msg: 'No encuentro Vagrant en este equipo', estados: todas };
   const r = await labExec(v.ruta, ['status', '--machine-readable'], 60000, dir);
   const est = labMod.parseStatus(r.out); return { ok: !r.err || Object.keys(est).length > 0, estados: { ...todas, ...est }, msg: r.err ? labMod.limpiaAnsi(r.out).trim().split('\n').slice(-3).join(' ') : '' };
+});
+// Máquinas de imagen (ISO/OVA/ZIP) en VirtualBox: crear (descarga + importación), iniciar, parar, apagar de golpe y destruir
+async function labAccionImagen(lab, accion, maquina) {
+  const v = await labDetecta(false), vb = labVBox(v);
+  if (!labImg.ACCIONES_IMG[accion]) return { ok: false, msg: 'Acción no permitida' };
+  const m = lab.maquinas.find(x => x.nombre === maquina); if (!m) return { ok: false, msg: 'Elige una máquina de este laboratorio' };
+  if (!vb) return { ok: false, msg: 'Estas máquinas necesitan VirtualBox y no lo encuentro en este equipo' };
+  if (labEj.ocupado(lab.id)) return { ok: false, msg: 'Ya hay una operación en marcha en este laboratorio' };
+  if (accion === 'crear' && labMod.archDe() !== 'amd64') return { ok: false, msg: 'Estas imágenes son para procesadores Intel/AMD: VirtualBox no las arranca en un Mac con chip M' };
+  let dirLab; try { dirLab = labMod.carpeta(labBase(), lab.id); fs.mkdirSync(dirLab, { recursive: true }); } catch (err) { return { ok: false, msg: String(err.message || err) }; }
+  if (accion === 'destruir') {
+    const r = await dialog.showMessageBox(win, { type: 'warning', title: 'Destruir máquina', message: `¿Destruir la máquina «${m.nombre}» de «${lab.titulo}»?`, detail: 'Se borra la máquina de VirtualBox con su disco. El fichero descargado se conserva para crearla otra vez sin volver a bajarlo.', buttons: ['Cancelar', 'Destruir'], defaultId: 0, cancelId: 0 });
+    if (r.response !== 1) return { ok: false, cancelado: true };
+  }
+  const nombre = labImg.nombreVM(lab.id, m.nombre);
+  labEj.corre(lab.id, accion === 'crear' ? 'crear' : accion, async (ctx) => {
+    if (accion === 'crear') {
+      const vms = labImg.vmsDe((await labExec(vb, ['list', 'vms'], 20000)).out);
+      const ok = await labImg.crearMaquina(ctx, { vbox: vb, dirLab, labId: lab.id, maquina: m, existentes: vms }); return { code: ok ? 0 : 1 };
+    }
+    for (const args of labImg.ordenControl(accion, nombre)) { const r = await ctx.ejecuta(vb, args, dirLab); if (r.err || r.code !== 0) return { code: r.code || 1 }; }
+    return { code: 0 };
+  });
+  return { ok: true };
+}
+// Subir un fichero del equipo a una máquina (vagrant upload): enunciados, APK, instaladores o scripts del profesor
+ipcMain.handle('lab:subir', async (e, id, maquina) => {
+  if (!fromWin(e)) return { ok: false }; const lab = await labBusca(id); if (!lab || lab.tipo === 'imagenes') return { ok: false, msg: 'Este laboratorio no admite subir ficheros' };
+  const m = lab.maquinas.find(x => x.nombre === maquina); if (!m) return { ok: false, msg: 'Elige una máquina de este laboratorio' };
+  const v = await labDetecta(false); if (!v.ruta) return { ok: false, msg: 'No encuentro Vagrant en este equipo' };
+  if (labEj.ocupado(id)) return { ok: false, msg: 'Ya hay una operación en marcha en este laboratorio' };
+  const r = await dialog.showOpenDialog(win, { title: `Subir a la máquina «${maquina}»`, properties: ['openFile'] }); if (r.canceled || !r.filePaths[0]) return { ok: false, cancelado: true };
+  const origen = r.filePaths[0], nombre = path.basename(origen).replace(/[^\w.\- ()]/g, '_').slice(0, 120) || 'fichero';
+  const destino = m.windows ? `C:\\Users\\vagrant\\Desktop\\${nombre}` : `/home/vagrant/${nombre}`;
+  let prep; try { prep = labPrep(lab, v); } catch (err) { return { ok: false, msg: String(err.message || err) }; }
+  labEj.lanza(id, v.ruta, prep.dir, ['upload', origen, destino, maquina], { etiqueta: 'subir' });
+  return { ok: true, destino };
 });
 ipcMain.handle('lab:cancelar', (e, id) => (fromWin(e) ? { ok: labEj.cancela(id) } : { ok: false }));
 ipcMain.handle('lab:registro', (e, id) => (fromWin(e) ? { ok: true, texto: labEj.registro(id), ocupado: labEj.ocupado(id) } : { ok: false }));
@@ -961,13 +1015,14 @@ ipcMain.handle('lab:carpeta', async (e, id) => {
   if (!fromWin(e)) return { ok: false };
   if (!id) { fs.mkdirSync(labBase(), { recursive: true }); const err = await shell.openPath(labBase()); return err ? { ok: false, msg: err } : { ok: true }; }
   const lab = await labBusca(id); if (!lab) return { ok: false, msg: 'No encuentro ese laboratorio' };
-  try { const { dir } = labMod.prepara(labBase(), lab); const err = await shell.openPath(dir); return err ? { ok: false, msg: err } : { ok: true }; } catch (err) { return { ok: false, msg: String(err.message || err) }; }
+  try { const v = await labDetecta(false), { dir } = labPrep(lab, v); const err = await shell.openPath(dir); return err ? { ok: false, msg: err } : { ok: true }; } catch (err) { return { ok: false, msg: String(err.message || err) }; }
 });
 // Línea para la terminal integrada: entra en la carpeta y abre `vagrant ssh <máquina>` (o `vagrant rdp` en Windows; sin máquina, `vagrant status`)
 ipcMain.handle('lab:terminal', async (e, id, maquina) => {
   if (!fromWin(e)) return { ok: false }; const lab = await labBusca(id); if (!lab) return { ok: false, msg: 'No encuentro ese laboratorio' };
+  if (lab.tipo === 'imagenes') return { ok: false, msg: 'Estas máquinas se manejan en su ventana de VirtualBox' };
   const m = maquina ? lab.maquinas.find(x => x.nombre === maquina) : null; if (maquina && !m) return { ok: false, msg: 'Esa máquina no es de este laboratorio' };
-  try { const { dir } = labMod.prepara(labBase(), lab), v = await labDetecta(false); return { ok: true, linea: labMod.comandoTerminal(dir, v.ruta || 'vagrant', maquina || '', process.platform, !!(m && m.windows)) }; } catch (err) { return { ok: false, msg: String(err.message || err) }; }
+  try { const v = await labDetecta(false), { dir } = labPrep(lab, v); return { ok: true, linea: labMod.comandoTerminal(dir, v.ruta || 'vagrant', maquina || '', process.platform, !!(m && m.windows)) }; } catch (err) { return { ok: false, msg: String(err.message || err) }; }
 });
 // Laboratorios propios: se guardan validados en propios.json; al cambiarlos se regenera su Vagrantfile (salvo que lo hayas editado a mano)
 ipcMain.handle('lab:guardarPropio', (e, def) => {

@@ -21,11 +21,11 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
   const he = cat.find(l => l.id === 'he-web'), vf = LB.vagrantfile(he);
   t('define cada máquina con su caja, nombre e IP', /config\.vm\.define "atacante"/.test(vf) && /config\.vm\.define "victima"/.test(vf) && /m\.vm\.box = "bento\/ubuntu-24\.04"/.test(vf) && /ip: "192\.168\.56\.31"/.test(vf));
   t('bloques para todos los proveedores', ['virtualbox', 'parallels', 'vmware_desktop', 'libvirt', 'hyperv'].every(p => vf.includes(`m.vm.provider "${p}"`)));
-  t('libvirt e Hyper-V cambian a una caja que exista para ellos', /provider "libvirt" do \|p, o\|[\s\S]*?o\.vm\.box = "generic\/ubuntu2204"/.test(vf));
+  t('en Intel/AMD con VirtualBox usa bento; con Hyper-V cambia a la caja generic', /m\.vm\.box = "bento\/ubuntu-24\.04"/.test(LB.vagrantfile(he, { arch: 'amd64', proveedor: 'virtualbox' })) && /m\.vm\.box = "generic\/ubuntu2204"/.test(LB.vagrantfile(he, { arch: 'amd64', proveedor: 'hyperv' })));
   t('sin carpeta compartida por defecto (evita SMB y Guest Additions)', /synced_folder "\.", "\/vagrant", disabled: true/.test(vf));
   t('el script va en un heredoc literal sin interpolar', /inline: <<-'BRAIN_SCRIPT_[0-9A-F]{8}'\n/.test(vf));
   const juice = LB.vagrantfile(cat.find(l => l.id === 'he-juice')); t('puertos reenviados solo a 127.0.0.1', /forwarded_port", guest: 3000, host: 3000, host_ip: "127\.0\.0\.1"/.test(juice));
-  const win = LB.vagrantfile(cat.find(l => l.id === 'brs-windows')); t('Windows usa winrm y su caja', /communicator = "winrm"/.test(win) && /guest = :windows/.test(win) && /gusztavvargadi\/windows-server-2022-standard/.test(win));
+  const win = LB.vagrantfile(cat.find(l => l.id === 'brs-ws2022'), { arch: 'amd64', proveedor: 'virtualbox' }); t('Windows usa winrm y la caja gusztavvargadr (con «r»)', /communicator = "winrm"/.test(win) && /guest = :windows/.test(win) && /"gusztavvargadr\/windows-server-2022-standard"/.test(win) && !/gusztavvargadi/.test(JSON.stringify(cat)));
   if (spawnSync('ruby', ['-v']).status === 0) {
     let malos = [];
     for (const l of cat) { const f = path.join(base, l.id + '.rb'); fs.writeFileSync(f, LB.vagrantfile(l)); const r = spawnSync('ruby', ['-c', f], { encoding: 'utf8' }); if (r.status !== 0) malos.push(l.id + ': ' + (r.stderr || '').slice(0, 200)); }
@@ -49,10 +49,15 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
   t('argsComando: el comando va como un solo argumento; Windows por winrm', JSON.stringify(LB.argsComando('a', 'ls; id')) === '["ssh","a","-c","ls; id"]' && LB.argsComando('w', 'net accounts', true)[0] === 'winrm');
 
   // ---- Compatibilidad ----
-  t('Windows Server no vale en un Mac con chip M', !LB.compatibilidad(cat.find(l => l.id === 'brs-windows'), { arch: 'arm64', proveedor: 'virtualbox' }).ok);
+  t('Windows Server no vale en un Mac con chip M y el aviso nombra los proveedores que sí lo tendrían', (() => { const c = LB.compatibilidad(cat.find(l => l.id === 'brs-ws2022'), { arch: 'arm64', proveedor: 'virtualbox' }); return !c.ok && /Windows Server 2022 no tiene caja para VirtualBox en ARM/.test(c.motivos[0]); })());
+  t('Windows 11 sí vale en ARM con VirtualBox, VMware y Parallels', ['virtualbox', 'vmware_desktop', 'parallels'].every(p => LB.compatibilidad(cat.find(l => l.id === 'brs-p2'), { arch: 'arm64', proveedor: p }).ok));
+  t('Windows 11 en Parallels usa la caja stromweld', /"stromweld\/windows-11"/.test(LB.vagrantfile(cat.find(l => l.id === 'brs-p2'), { arch: 'arm64', proveedor: 'parallels' })));
+  t('Kali: caja oficial en Intel/AMD y contenedor sobre Ubuntu en ARM (con su nota)', /"kalilinux\/rolling"/.test(LB.vagrantfile(cat.find(l => l.id === 'gen-kali'), { arch: 'amd64', proveedor: 'virtualbox' })) && (() => { const k = cat.find(l => l.id === 'gen-kali'), vf2 = LB.vagrantfile(k, { arch: 'arm64', proveedor: 'virtualbox' }); return /bento\/ubuntu-24\.04/.test(vf2) && /kalilinux\/kali-rolling/.test(vf2) && LB.compatibilidad(k, { arch: 'arm64', proveedor: 'virtualbox' }).ok && LB.compatibilidad(k, { arch: 'arm64', proveedor: 'virtualbox' }).notas.length === 1; })());
+  t('las cajas de Windows Server se eligen por proveedor (VirtualBox/VMware/Hyper-V sí; Parallels no)', LB.compatibilidad(cat.find(l => l.id === 'brs-ws2022'), { arch: 'amd64', proveedor: 'hyperv' }).ok && !LB.compatibilidad(cat.find(l => l.id === 'brs-ws2022'), { arch: 'amd64', proveedor: 'parallels' }).ok);
   t('Ubuntu vale en ARM con VirtualBox y Parallels', LB.compatibilidad(cat.find(l => l.id === 'brs-servidor'), { arch: 'arm64', proveedor: 'virtualbox' }).ok && LB.compatibilidad(cat.find(l => l.id === 'brs-servidor'), { arch: 'arm64', proveedor: 'parallels' }).ok);
-  t('Metasploitable 3 solo con VirtualBox', !LB.compatibilidad(cat.find(l => l.id === 'he-metasploitable'), { arch: 'amd64', proveedor: 'vmware_desktop' }).ok && LB.compatibilidad(cat.find(l => l.id === 'he-metasploitable'), { arch: 'amd64', proveedor: 'virtualbox' }).ok);
+  t('Metasploitable 3 solo con VirtualBox y VMware', !LB.compatibilidad(cat.find(l => l.id === 'he-metasploitable'), { arch: 'amd64', proveedor: 'parallels' }).ok && LB.compatibilidad(cat.find(l => l.id === 'he-metasploitable'), { arch: 'amd64', proveedor: 'virtualbox' }).ok);
   t('libvirt en ARM avisa (las cajas generic/* son solo Intel/AMD)', !LB.compatibilidad(cat.find(l => l.id === 'gen-ubuntu'), { arch: 'arm64', proveedor: 'libvirt' }).ok);
+  t('en Mac con chip M quedan marcados solo los laboratorios que llevan Windows Server, Metasploitable o imágenes x86', cat.filter(l => !LB.compatibilidad(l, { arch: 'arm64', proveedor: 'virtualbox' }).ok).map(l => l.id).sort().join() === 'brs-entorno,brs-ud5-ws2019,brs-ud7-sql,brs-ws2022,he-metasploitable,he-ud2-imagenes');
 
   // ---- Detección ----
   const existe = (lista) => (f) => lista.includes(f);
@@ -105,7 +110,7 @@ else { console.log(JSON.stringify(a)); }`);
   const r1 = await ej.lanza('he-web', process.execPath, p1.dir, [falso, 'up'], { etiqueta: 'up' });
   t('lanza vagrant en la carpeta del laboratorio y termina bien', r1.ok && r1.code === 0 && r1.salida.includes('listo en') && fs.realpathSync(r1.salida.match(/listo en (.+)/)[1].trim()) === fs.realpathSync(p1.dir));
   t('salida sin colores, a trozos y con el final', !trozos.some(([, x]) => /\x1b/.test(x)) && trozos.map(([, x]) => x).join('').includes('✓ Hecho') && fines[0][1] === 'up');
-  t('añade --no-color', ej.registro('he-web').includes('$ vagrant ') && trozos.length > 0);
+  t('añade --no-color y anota la orden', ej.registro('he-web').includes('vagrant-falso.js up --no-color') && trozos.length > 0);
   const r2 = await ej.lanza('he-web', process.execPath, p1.dir, [falso, 'falla']);
   t('código de error de vagrant', !r2.ok && r2.code === 3 && ej.registro('he-web').includes('código 3') && ej.registro('he-web').includes('box not found'));
   const pr = ej.lanza('lab2', process.execPath, p1.dir, [falso, 'largo']); await sleep(250);
@@ -122,6 +127,7 @@ else { console.log(JSON.stringify(a)); }`);
   const c2 = LB.catalogo(base); t('propios válidos al final del catálogo; los inválidos se ignoran', c2.length === cat.length + 1 && c2[c2.length - 1].origen === 'propio');
   t('slug para el id', LB.slug('Práctica 3 · BRS ¡ya!') === 'practica-3-brs-ya');
 
+  require('./laboratorio-imagenes.part.js')({ t, LB, cat, base, fs, path, sleep });
   fs.rmSync(base, { recursive: true, force: true });
   console.log('ok', ok, 'ko', ko);
 })().catch(e => { console.log('FALLA excepción', e && e.stack); console.log('ok', ok, 'ko', ko + 1); process.exit(1); });

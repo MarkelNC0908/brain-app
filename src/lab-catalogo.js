@@ -6,15 +6,43 @@
 // Las máquinas vulnerables (DVWA, Juice Shop, Metasploitable) solo se ven desde tu equipo: red privada y puertos en 127.0.0.1.
 // Un ejercicio puede llevar `maquina` y `comando`: el botón «Probar» lo ejecuta dentro de esa máquina con `vagrant ssh -c`.
 
-// Cajas: `defecto` sirve para VirtualBox, VMware y Parallels; libvirt e Hyper-V usan otra cuando la de defecto no existe para ellos.
-// arch: arquitecturas con caja publicada; proveedores: con los que funciona la caja (si falta, todos).
+// Cajas por alias. Cada alias tiene una o varias cajas reales con los proveedores y arquitecturas que publican en Vagrant Cloud
+// (comprobado en su API el 2026-12-17). Al generar el Vagrantfile se elige la primera que exista para el proveedor y la arquitectura
+// del equipo; `extra` es un script que se añade al de la máquina cuando se usa esa caja (p. ej. Kali en un contenedor en ARM).
+const A2 = ['amd64', 'arm64'], X64 = ['amd64'];
+const BENTO = { virtualbox: A2, vmware_desktop: A2, parallels: A2, utm: A2 };
+const KALI_WRAP = `cat > /usr/local/bin/kali <<'KALI'
+#!/bin/sh
+# kali <orden>: ejecuta la orden con las herramientas de Kali (en la caja oficial, directamente)
+[ $# -eq 0 ] && exec bash -l
+exec "$@"
+KALI
+chmod +x /usr/local/bin/kali
+`;
+// En ARM no hay caja oficial de Kali: Ubuntu con el contenedor oficial kalilinux/kali-rolling (multiarquitectura) y las herramientas habituales (se puede ampliar con apt dentro).
+// «sudo kali nmap …» funciona igual en las dos variantes.
+const KALI_DOCKER = `export DEBIAN_FRONTEND=noninteractive
+apt-get update -y && apt-get install -y docker.io
+systemctl enable --now docker
+docker inspect kali >/dev/null 2>&1 || docker run -d --name kali --restart unless-stopped --network host --cap-add NET_ADMIN --cap-add NET_RAW -v /home/vagrant/kali:/root/trabajo kalilinux/kali-rolling sleep infinity
+docker exec kali bash -c 'command -v nmap >/dev/null || (apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y nmap hydra sqlmap nikto gobuster whatweb john wordlists curl dnsutils iputils-ping netcat-traditional)'
+cat > /usr/local/bin/kali <<'KALI'
+#!/bin/sh
+# kali: entra en Kali (contenedor); kali <orden>: la ejecuta dentro
+if [ $# -eq 0 ]; then exec docker exec -it kali bash; else exec docker exec kali "$@"; fi
+KALI
+chmod +x /usr/local/bin/kali
+`;
 const BOXES = {
-  ubuntu: { defecto: 'bento/ubuntu-24.04', libvirt: 'generic/ubuntu2204', hyperv: 'generic/ubuntu2204', arch: ['amd64', 'arm64'], nombre: 'Ubuntu 24.04' },
-  ubuntu22: { defecto: 'bento/ubuntu-22.04', libvirt: 'generic/ubuntu2204', hyperv: 'generic/ubuntu2204', arch: ['amd64', 'arm64'], nombre: 'Ubuntu 22.04' },
-  debian: { defecto: 'bento/debian-12', libvirt: 'generic/debian12', hyperv: 'generic/debian12', arch: ['amd64', 'arm64'], nombre: 'Debian 12' },
-  kali: { defecto: 'kalilinux/rolling', arch: ['amd64'], proveedores: ['virtualbox', 'vmware_desktop', 'hyperv', 'libvirt'], nombre: 'Kali Linux' },
-  winserver: { defecto: 'gusztavvargadi/windows-server-2022-standard', arch: ['amd64'], proveedores: ['virtualbox', 'vmware_desktop', 'hyperv'], windows: true, nombre: 'Windows Server 2022' },
-  metasploitable3: { defecto: 'rapid7/metasploitable3-ub1404', arch: ['amd64'], proveedores: ['virtualbox'], nombre: 'Metasploitable 3 (Ubuntu 14.04)' },
+  ubuntu: { nombre: 'Ubuntu 24.04', cajas: [{ box: 'bento/ubuntu-24.04', soporte: BENTO }, { box: 'generic/ubuntu2204', soporte: { hyperv: X64, libvirt: X64, qemu: X64 } }] },
+  ubuntu22: { nombre: 'Ubuntu 22.04', cajas: [{ box: 'bento/ubuntu-22.04', soporte: BENTO }, { box: 'generic/ubuntu2204', soporte: { hyperv: X64, libvirt: X64, qemu: X64 } }] },
+  debian: { nombre: 'Debian 12', cajas: [{ box: 'bento/debian-12', soporte: { virtualbox: A2, vmware_desktop: A2, parallels: A2 } }, { box: 'generic/debian12', soporte: { hyperv: X64, libvirt: A2, qemu: A2 } }] },
+  kali: { nombre: 'Kali Linux', cajas: [{ box: 'kalilinux/rolling', soporte: { virtualbox: X64, vmware_desktop: X64, hyperv: X64, libvirt: X64 }, extra: KALI_WRAP }, { box: 'bento/ubuntu-24.04', soporte: BENTO, extra: KALI_DOCKER, nota: 'Kali en un contenedor sobre Ubuntu (no hay caja oficial de Kali para ARM): entra con «sudo kali»' }] },
+  winserver: { nombre: 'Windows Server 2022', windows: true, cajas: [{ box: 'gusztavvargadr/windows-server-2022-standard', soporte: { virtualbox: X64, vmware_desktop: X64, hyperv: X64, libvirt: X64 } }] },
+  winserver2019: { nombre: 'Windows Server 2019', windows: true, cajas: [{ box: 'gusztavvargadr/windows-server-2019-standard', soporte: { virtualbox: X64, vmware_desktop: X64, hyperv: X64 } }] },
+  winserver2025: { nombre: 'Windows Server 2025', windows: true, cajas: [{ box: 'gusztavvargadr/windows-server-2025-standard', soporte: { virtualbox: X64, vmware_desktop: X64, hyperv: X64, libvirt: X64 } }] },
+  win11: { nombre: 'Windows 11', windows: true, cajas: [{ box: 'gusztavvargadr/windows-11', soporte: { virtualbox: A2, vmware_desktop: A2, hyperv: X64, libvirt: X64 } }, { box: 'stromweld/windows-11', soporte: { parallels: A2, utm: A2 } }] },
+  metasploitable3: { nombre: 'Metasploitable 3 (Ubuntu 14.04)', cajas: [{ box: 'rapid7/metasploitable3-ub1404', soporte: { virtualbox: X64, vmware_desktop: X64 } }] },
 };
 
 // Trozos de aprovisionamiento compartidos (bash, se ejecutan como root dentro de la máquina la primera vez que arranca)
@@ -74,9 +102,12 @@ const LABS = [
   { id: 'gen-debian', sigla: 'general', titulo: 'Debian 12 limpia', descripcion: 'Una máquina Debian vacía, más ligera que Ubuntu.',
     maquinas: [{ nombre: 'debian', box: 'debian', ip: '192.168.56.11', ram: 768, cpus: 1, script: APT + PAQ('curl', 'git', 'vim') }],
     ejercicios: [{ titulo: 'Comprueba la máquina', texto: 'Versión, IP y servicios en marcha.', maquina: 'debian', comando: 'cat /etc/debian_version; ip -br a; systemctl list-units --type=service --state=running --no-pager | head -20' }] },
-  { id: 'gen-kali', sigla: 'general', titulo: 'Kali Linux', descripcion: 'Kali con sus herramientas, para auditar las otras máquinas del laboratorio.', aviso: 'La caja oficial kalilinux/rolling solo se publica para equipos Intel/AMD: en un Mac con chip M usa la máquina «atacante» de Hacking Ético, que trae las herramientas principales.',
+  { id: 'gen-kali', sigla: 'general', titulo: 'Kali Linux', descripcion: 'Kali con sus herramientas, para auditar las otras máquinas del laboratorio. En Intel/AMD es la caja oficial; en un Mac con chip M, Ubuntu con el contenedor oficial de Kali (no hay caja de Kali para ARM). En los dos casos «sudo kali <orden>» ejecuta la orden con las herramientas de Kali.',
     maquinas: [{ nombre: 'kali', box: 'kali', ip: '192.168.56.12', ram: 2048, cpus: 2, script: '' }],
-    ejercicios: [{ titulo: 'Escanea la red del laboratorio', texto: 'Descubre qué otras máquinas tienes encendidas.', maquina: 'kali', comando: 'sudo nmap -sn 192.168.56.0/24' }] },
+    ejercicios: [
+      { titulo: 'Escanea la red del laboratorio', texto: 'Descubre qué otras máquinas tienes encendidas.', maquina: 'kali', comando: 'sudo kali nmap -sn 192.168.56.0/24' },
+      { titulo: 'Entra en Kali', texto: 'Desde «SSH» ejecuta «sudo kali» para tener una shell con las herramientas.', maquina: 'kali', comando: 'sudo kali nmap --version | head -2' },
+    ] },
 
   // ---------- BRS · Bastionado de redes y sistemas ----------
   { id: 'brs-servidor', sigla: 'brs', titulo: 'Bastionado de un servidor Linux', apunte: '05-bastionado-servidores',
@@ -119,14 +150,7 @@ mysql -e "CREATE DATABASE IF NOT EXISTS pacientes; CREATE TABLE IF NOT EXISTS pa
       { titulo: 'Cifrado en reposo', texto: 'Activa el plugin file_key_management con una clave en /etc/mysql/encryption/keyfile y «innodb_encrypt_tables = ON». Después comprueba qué tablas están cifradas.', maquina: 'bd', comando: 'sudo mysql -e "SELECT NAME, ENCRYPTION_SCHEME FROM information_schema.INNODB_TABLESPACES_ENCRYPTION;"' },
       { titulo: 'Registro de auditoría', texto: 'Activa server_audit (plugin incluido en MariaDB) para registrar conexiones y consultas.', maquina: 'bd', comando: 'sudo mysql -e "SHOW GLOBAL VARIABLES LIKE \'server_audit%\';"' },
     ] },
-  { id: 'brs-windows', sigla: 'brs', titulo: 'Windows Server 2022', apunte: '05-bastionado-servidores',
-    descripcion: 'Windows Server 2022 de evaluación para practicar directivas, la línea base de seguridad y SCC. Se maneja con «vagrant rdp» o desde la ventana del proveedor.', aviso: 'Solo en equipos Intel/AMD. Necesita 4 GB de RAM libres y la primera descarga ocupa unos 7 GB.',
-    maquinas: [{ nombre: 'winsrv', box: 'winserver', ip: '192.168.56.23', ram: 4096, cpus: 2, gui: true, script: '' }],
-    ejercicios: [
-      { titulo: 'Estado de la seguridad', texto: 'Defender, cortafuegos y SMBv1.', maquina: 'winsrv', comando: 'powershell -Command "Get-MpComputerStatus | Select AMServiceEnabled,RealTimeProtectionEnabled; Get-NetFirewallProfile | Select Name,Enabled; Get-SmbServerConfiguration | Select EnableSMB1Protocol"' },
-      { titulo: 'Política de contraseñas y bloqueo', texto: 'Con secpol.msc o net accounts: longitud mínima 14, bloqueo tras 5 intentos.', maquina: 'winsrv', comando: 'net accounts' },
-      { titulo: 'Desactiva SMBv1 y LLMNR', texto: 'Set-SmbServerConfiguration -EnableSMB1Protocol $false y la directiva «Desactivar resolución de nombres de multidifusión».', maquina: 'winsrv', comando: 'powershell -Command "Get-SmbServerConfiguration | Select EnableSMB1Protocol"' },
-    ] },
+
 
   // ---------- HE · Hacking ético ----------
   { id: 'he-web', sigla: 'he', titulo: 'Atacante + DVWA', apunte: '02-hacking-aplicaciones-web',
@@ -319,6 +343,154 @@ chown -R vagrant:vagrant /home/vagrant/stack
       { titulo: 'Evaluación CIS con informe HTML', texto: 'Genera el informe y ábrelo después desde la carpeta del laboratorio (se copia a /vagrant si la carpeta compartida está activada).', maquina: 'auditado', comando: 'F=/usr/share/xml/scap/ssg/content/ssg-ubuntu2204-ds.xml; P=$(oscap info --profiles $F 2>/dev/null | grep -m1 -i cis_level1_server | cut -d: -f1); sudo oscap xccdf eval --profile ${P:-xccdf_org.ssgproject.content_profile_cis_level1_server} --report /tmp/informe-cis.html $F >/dev/null 2>&1; grep -o "[0-9.]*%" /tmp/informe-cis.html | head -1; ls -l /tmp/informe-cis.html' },
       { titulo: 'Relaciona hallazgos con el ENS', texto: 'Elige cinco hallazgos y asígnales la medida del ENS que incumplen (por ejemplo op.acc.5 mecanismos de autenticación, op.exp.2 configuración de seguridad, op.exp.8 registro de la actividad, mp.com.2 protección de la confidencialidad). Anota evidencia, riesgo y acción correctora.' },
       { titulo: 'Corrige y mide la mejora', texto: 'Aplica tres correcciones (por ejemplo SSH, auditd y contraseñas) y vuelve a pasar Lynis para documentar la mejora.', maquina: 'auditado', comando: 'sudo lynis audit system --no-colors --quiet >/dev/null 2>&1; sudo grep "^hardening_index" /var/log/lynis-report.dat' },
+    ] },
+  // ---------- Laboratorios de las asignaturas (según los enunciados y apuntes del Brain) ----------
+  // Las máquinas Windows son limpias: los scripts que da el profesor (Deharden-…) los subes tú con «Subir fichero» y los ejecutas dentro.
+  { id: 'brs-entorno', sigla: 'brs', titulo: 'UD2 · Entorno de laboratorio (Windows cliente y servidor, Linux y Kali)', apunte: '02-entorno-laboratorio',
+    descripcion: 'Las cuatro máquinas que cita la UD2: Windows cliente, Windows Server, Linux Server y Kali, en una red privada. Para practicar los modos de red, las instantáneas y la comunicación entre máquinas.',
+    aviso: 'Pesado: unos 11 GB de RAM con las cuatro encendidas. Enciende solo las que uses (botón «Arrancar» de cada una). Windows pide 4 GB y la primera descarga ocupa varios GB.',
+    maquinas: [
+      { nombre: 'linux', box: 'ubuntu', ip: '192.168.56.24', ram: 1024, cpus: 1, script: APT + PAQ('net-tools', 'curl') },
+      { nombre: 'kali', box: 'kali', ip: '192.168.56.25', ram: 2048, cpus: 2, script: '' },
+      { nombre: 'winsrv', box: 'winserver', ip: '192.168.56.26', ram: 4096, cpus: 2, gui: true, script: '' },
+      { nombre: 'win11', box: 'win11', ip: '192.168.56.27', ram: 4096, cpus: 2, gui: true, script: '' },
+    ],
+    ejercicios: [
+      { titulo: 'Direcciones de cada máquina', texto: 'Anota IP y puerta de enlace de cada una (ipconfig en Windows). Todas comparten la red privada 192.168.56.0/24 y además tienen una interfaz NAT para salir a internet.', maquina: 'linux', comando: 'ip -br a; ip route' },
+      { titulo: 'Comunicación entre máquinas', texto: 'Desde Linux, comprueba la respuesta de las otras tres. Windows no contesta al ping por defecto: ¿qué regla del cortafuegos lo impide?', maquina: 'linux', comando: 'for ip in 192.168.56.25 192.168.56.26 192.168.56.27; do ping -c 2 -W 2 $ip >/dev/null && echo "$ip responde" || echo "$ip no responde"; done' },
+      { titulo: 'Modos de red de VirtualBox', texto: 'Relaciona cada modo (NAT, red NAT, adaptador puente, red interna, solo anfitrión) con quién puede hablar con quién. Esta máquina usa NAT + solo anfitrión: ¿llegas desde tu equipo a las máquinas? ¿llegan ellas a internet?' },
+      { titulo: 'Instantánea antes de tocar nada', texto: 'Guarda el estado limpio desde «Terminal en la carpeta»: vagrant snapshot save limpio. Para volver: vagrant snapshot restore limpio.' },
+      { titulo: 'Recursos de cada máquina', texto: 'Comprueba memoria y CPU que ve cada una y compáralos con lo asignado (columna de máquinas).', maquina: 'linux', comando: 'free -m; nproc' },
+    ] },
+  { id: 'brs-ud5-ws2019', sigla: 'brs', titulo: 'Actividad UD5 · Windows Server 2019 (bastionado con SCC)', apunte: '05-bastionado-servidores',
+    descripcion: 'Windows Server 2019 limpio para el Ejercicio 1 de la Actividad UD5 (7 pt): medir con el SCAP Compliance Checker del DoD, aplicar el script del profesor y resolver los hallazgos CAT I. Escritorio completo (se maneja en la ventana de VirtualBox).',
+    aviso: 'Solo Intel/AMD (no existe Windows Server para Mac con chip M: usa un PC con Windows o Linux). 4 GB de RAM; la primera descarga ocupa varios GB. Descargar SCC y el script del profesor es cosa tuya: se suben con «Subir fichero».',
+    maquinas: [{ nombre: 'ws2019', box: 'winserver2019', ip: '192.168.56.28', ram: 4096, cpus: 2, gui: true, script: '' }],
+    ejercicios: [
+      { titulo: '0 · Instantánea inicial', texto: 'El enunciado recomienda un snapshot antes de empezar: en «Terminal en la carpeta», vagrant snapshot save inicial.' },
+      { titulo: '1 · Nombre del equipo', texto: 'Cambia el HOSTNAME al nombre del alumno (el nombre que figure en las capturas) y reinicia. Cámbialo con la orden de abajo sustituyendo el nombre; para copiarla usa el botón.', comando: 'Rename-Computer -NewName "TU-NOMBRE" -Force; Restart-Computer -Force' },
+      { titulo: '2 · SCC inicial (1 pt)', texto: 'Descarga SCAP Compliance Checker (SCC) del DoD (public.cyber.mil), instálalo en la máquina (o súbelo con «Subir fichero») y ejecútalo con el benchmark de Windows Server 2019. Guarda el informe: es tu punto de partida.' },
+      { titulo: '3 · Script del profesor (0,5 pt)', texto: 'Sube Deharden-WindowsServer2019.ps1 con «Subir fichero» y ejecútalo desde PowerShell como administrador, tal como indica el enunciado.' },
+      { titulo: '4 · SCC otra vez (0,5 pt)', texto: 'Repite SCC para ver cuántos hallazgos aparecen tras el script.' },
+      { titulo: '5 · Hallazgos CAT I (4 pt)', texto: 'Resuelve los hallazgos CAT I (máximo 5; si hay menos, todos). Para cada uno: identificador STIG, qué comprueba, cómo lo corriges y captura del cambio.' },
+      { titulo: '6 · SCC final (1 pt)', texto: 'Ejecuta SCC de nuevo y comprueba que los CAT I resueltos desaparecen. Compara los tres informes.' },
+      { titulo: 'Estado de la máquina', texto: 'Comprobación rápida del nombre y la versión.', maquina: 'ws2019', comando: 'hostname; (Get-CimInstance Win32_OperatingSystem).Caption' },
+    ] },
+  { id: 'brs-ud7-sql', sigla: 'brs', titulo: 'Actividad UD7 · SQL Server 2022 y TDE', apunte: '07-bastionado-bases-datos',
+    descripcion: 'Windows Server 2022 limpio con 4 GB para instalar SQL Server 2022 Developer + SSMS, aplicar los controles del CIS SQL Server 2022 Benchmark y cifrar la base LogiMedPacientes con TDE.',
+    aviso: 'Solo Intel/AMD. Descarga SQL Server 2022 Developer (no Express: no trae TDE) y SSMS desde el sitio de Microsoft dentro de la máquina o súbelos con «Subir fichero».',
+    maquinas: [{ nombre: 'sql', box: 'winserver', ip: '192.168.56.29', ram: 4096, cpus: 2, gui: true, script: '' }],
+    ejercicios: [
+      { titulo: '1 · Nombre SQL-<PRIMER APELLIDO> y reinicio', texto: 'El enunciado exige renombrar el equipo ANTES de instalar SQL Server y reiniciar. Sustituye APELLIDO.', comando: 'Rename-Computer -NewName "SQL-APELLIDO" -Force; Restart-Computer -Force' },
+      { titulo: '2 · Instalar SQL Server 2022 Developer y SSMS (0,5 pt)', texto: 'Solo «Servicios de Motor de base de datos» y SSMS. Anota la edición para el informe.' },
+      { titulo: '3 · ¿Está en marcha la instancia?', texto: 'Servicio del motor y versión.', maquina: 'sql', comando: 'Get-Service MSSQLSERVER | Select-Object Name,Status,StartType; sqlcmd -S localhost -E -Q "SELECT @@SERVERNAME AS servidor, @@VERSION AS version" -W' },
+      { titulo: '4 · Autenticación y cuentas (2,5 pt)', texto: 'CIS 3.1 (solo autenticación Windows), 2.13 y 2.14 (sa deshabilitada y renombrada), 2.16, 3.12, 3.13, 3.2 (guest) y 3.5-3.7 (cuentas de servicio). Para cada control: consulta de auditoría, valor encontrado, remediación y captura con el nombre del servidor visible.', maquina: 'sql', comando: 'sqlcmd -S localhost -E -Q "SELECT name, is_disabled FROM sys.server_principals WHERE sid = 0x01; SELECT SERVERPROPERTY(\'IsIntegratedSecurityOnly\') AS solo_windows" -W' },
+      { titulo: '5 · Configuración de la instancia (1 pt)', texto: 'CIS 2.6 y 2.7 (remote access y remote admin connections a 0; el primero pide reiniciar el servicio), 2.10 (protocolos innecesarios) y 2.11 (puerto TCP estático distinto de 1433).', maquina: 'sql', comando: 'sqlcmd -S localhost -E -Q "SELECT name, value_in_use FROM sys.configurations WHERE name IN (\'remote access\',\'remote admin connections\')" -W' },
+      { titulo: '6 · Auditoría y registro (1 pt)', texto: 'CIS 5.1 (12 ficheros de registro o más), 5.2 (default trace), 5.3 (auditoría de inicio de sesión) y 5.4 (SQL Server Audit con inicios de sesión correctos y erróneos).', maquina: 'sql', comando: 'sqlcmd -S localhost -E -Q "SELECT name, value_in_use FROM sys.configurations WHERE name = \'default trace enabled\'" -W' },
+      { titulo: '7 · Base LogiMedPacientes (1,5 pt)', texto: 'Crea la base con 5 pacientes ficticios (nombre, apellidos, DNI, lugar y fecha de nacimiento), documenta todas las consultas y muestra la tabla final.' },
+      { titulo: '8 · TDE (2,5 pt)', texto: 'Clave maestra y certificado en master, copia del certificado con su clave privada y DEK con AES_256 sobre la base. Muestra la salida de la consulta de comprobación:', maquina: 'sql', comando: 'sqlcmd -S localhost -E -Q "SELECT DB_NAME(database_id) AS base, encryption_state_desc, key_algorithm, key_length FROM sys.dm_database_encryption_keys" -W' },
+      { titulo: '9 · Explica el cifrado (1 pt)', texto: 'Qué cifra la DEK, qué protegen el certificado y la clave maestra y qué pasaría si perdieras la copia del certificado.' },
+    ] },
+  { id: 'brs-p2', sigla: 'brs', titulo: 'Práctica 2 · Ubuntu 24.04 (srv-portal) y Windows 11 con Kali', apunte: '05-bastionado-servidores',
+    descripcion: 'EJ2: servidor Ubuntu 24.04 para los controles de CIS Ubuntu 24.04 v2.0.0 con Lynis antes y después. EJ3: Windows 11 y Kali en una red virtual para el escenario de LogiMed (CIS Windows 11 Enterprise v5.1.0). Todo en una red privada aislada de tu equipo.',
+    aviso: 'En Mac con chip M: Ubuntu, Windows 11 (VirtualBox o VMware) y Kali (en contenedor) funcionan. Windows 11 pide 4 GB. Comprueba la edición con winver: el enunciado habla de Pro/Enterprise. Los scripts del profesor (Deharden-Windows11.ps1) los subes tú con «Subir fichero».',
+    maquinas: [
+      { nombre: 'srvportal', box: 'ubuntu', ip: '192.168.56.64', ram: 1024, cpus: 1, script: APT + PAQ('lynis', 'ufw', 'auditd', 'aide', 'libpam-pwquality') },
+      { nombre: 'kali', box: 'kali', ip: '192.168.56.65', ram: 2048, cpus: 2, script: '' },
+      { nombre: 'win11', box: 'win11', ip: '192.168.56.66', ram: 4096, cpus: 2, gui: true, script: '' },
+    ],
+    ejercicios: [
+      { titulo: 'EJ2 · Nombre del equipo', texto: 'El hostname p2-<primer apellido> debe verse en las capturas: sudo hostnamectl set-hostname p2-apellido.', maquina: 'srvportal', comando: 'hostnamectl --static' },
+      { titulo: 'EJ2 · Lynis inicial', texto: 'Anota el hardening index antes de tocar nada.', maquina: 'srvportal', comando: 'sudo lynis audit system --quick --no-colors 2>/dev/null | grep -E "Hardening index"' },
+      { titulo: 'EJ2 · 2.1 Servicios innecesarios', texto: 'Deshabilita al menos dos servicios que no hagan falta.', maquina: 'srvportal', comando: 'systemctl list-units --type=service --state=running --no-pager' },
+      { titulo: 'EJ2 · 4.1.2 y 4.1.3 UFW', texto: 'ufw activo, denegar por defecto lo entrante y permitir solo SSH, HTTP y HTTPS (permite SSH antes de activarlo).', maquina: 'srvportal', comando: 'sudo ufw status verbose' },
+      { titulo: 'EJ2 · 5.1.4, 5.1.16 y 5.1.20 SSH', texto: 'AllowGroups sshadmins (crea el grupo y añade a tu usuario antes de reiniciar ssh), MaxAuthTries y PermitRootLogin.', maquina: 'srvportal', comando: 'sudo sshd -T | grep -Ei "allowgroups|maxauthtries|permitrootlogin"' },
+      { titulo: 'EJ2 · 5.2.3, 5.2.4 y 5.2.6 sudo', texto: 'Fichero de registro de sudo, contraseña obligatoria al escalar y timestamp_timeout.', maquina: 'srvportal', comando: 'sudo grep -rEi "logfile|timestamp_timeout|NOPASSWD" /etc/sudoers /etc/sudoers.d/ 2>/dev/null' },
+      { titulo: 'EJ2 · 5.3.2.2 y 5.3.3.1.1 pam_faillock', texto: 'Módulo activo y bloqueo tras 5 intentos fallidos.', maquina: 'srvportal', comando: 'grep -Ev "^#|^$" /etc/security/faillock.conf; grep -r faillock /etc/pam.d/ | head' },
+      { titulo: 'EJ2 · 6.2.1.2 y 6.2.3.1 auditd', texto: 'Servicio activo y una regla que registre cambios en /etc/sudoers.', maquina: 'srvportal', comando: 'systemctl is-active auditd; sudo auditctl -l' },
+      { titulo: 'EJ2 · 6.3.1 y 6.3.2 AIDE', texto: 'AIDE instalado (ya viene) con base de datos inicial y comprobación periódica programada.', maquina: 'srvportal', comando: 'command -v aide; ls /var/lib/aide/ 2>/dev/null' },
+      { titulo: 'EJ2 · Lynis final', texto: 'Compara con el inicial y explica con capturas la mejora de cada control.', maquina: 'srvportal', comando: 'sudo lynis audit system --quick --no-colors 2>/dev/null | grep -E "Hardening index"' },
+      { titulo: 'EJ3 · Red del escenario', texto: 'Kali y Windows 11 comparten la red 192.168.56.0/24. Comprueba que se ven antes de empezar.', maquina: 'kali', comando: 'sudo kali nmap -sn 192.168.56.66' },
+      { titulo: 'EJ3 · Fase 1: equipo sin proteger', texto: 'Sigue la fase 1 del enunciado (escaneo de puertos y servicios, prueba de contraseñas contra la usuaria que indica el enunciado y fichero de prueba EICAR). Crea tú esa usuaria y ejecuta el script del profesor cuando toque; documenta y guarda una instantánea.', maquina: 'kali', comando: 'sudo kali nmap -sV -Pn 192.168.56.66' },
+      { titulo: 'EJ3 · Fase 2: bastionado CIS Windows 11 Enterprise v5.1.0', texto: '1.1.4 y 1.2.2 (14 caracteres y bloqueo a los 5 intentos); 9.1-9.3 (cortafuegos activo en dominio, privado y público con entrantes bloqueadas); 17.1.1, 17.3.2 y 17.5.1 (auditoría avanzada); Defender: tiempo real, protección contra alteraciones y al menos 3 reglas ASR.', maquina: 'win11', comando: 'net accounts; Get-NetFirewallProfile | Select-Object Name,Enabled,DefaultInboundAction; (Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled,IsTamperProtected)' },
+      { titulo: 'EJ3 · Fase 3 y comparativa', texto: 'Repite lo mismo en el equipo bastionado y tabula antes/después: qué ataque, qué control lo frena y qué evento lo registra (4625, 4740, 4688 o 1116 de Defender).', maquina: 'win11', comando: 'Get-WinEvent -FilterHashtable @{LogName="Security";Id=4625,4740,4688} -MaxEvents 10 -ErrorAction SilentlyContinue | Select-Object TimeCreated,Id | Format-Table -AutoSize' },
+    ] },
+  { id: 'brs-ws2022', sigla: 'brs', titulo: 'Windows Server 2022 limpio', apunte: '05-bastionado-servidores',
+    descripcion: 'Windows Server 2022 para practicar directivas de grupo, la línea base de seguridad (CIS, STIG) y el bastionado de servidor (Lab 2 de la UD5, SRV-FICHEROS01). Escritorio completo.', aviso: 'Solo Intel/AMD. 4 GB de RAM; la primera descarga ocupa varios GB.',
+    maquinas: [{ nombre: 'winsrv', box: 'winserver', ip: '192.168.56.23', ram: 4096, cpus: 2, gui: true, script: '' }],
+    ejercicios: [
+      { titulo: 'Estado de la seguridad', texto: 'Defender, cortafuegos y SMBv1.', maquina: 'winsrv', comando: 'Get-MpComputerStatus | Select-Object AMServiceEnabled,RealTimeProtectionEnabled; Get-NetFirewallProfile | Select-Object Name,Enabled; Get-SmbServerConfiguration | Select-Object EnableSMB1Protocol' },
+      { titulo: 'Política de contraseñas y bloqueo', texto: 'Con secpol.msc o net accounts: longitud mínima 14, bloqueo tras 5 intentos.', maquina: 'winsrv', comando: 'net accounts' },
+      { titulo: 'Desactiva SMBv1 y LLMNR', texto: 'Set-SmbServerConfiguration -EnableSMB1Protocol $false y la directiva «Desactivar resolución de nombres de multidifusión».', maquina: 'winsrv', comando: 'Get-SmbServerConfiguration | Select-Object EnableSMB1Protocol' },
+      { titulo: 'Servicios en ejecución', texto: 'Revisa cuáles hacen falta (superficie de ataque).', maquina: 'winsrv', comando: 'Get-Service | Where-Object Status -eq Running | Select-Object -First 40 Name,DisplayName' },
+    ] },
+  { id: 'he-ud2-imagenes', sigla: 'he', tipo: 'imagenes', titulo: 'UD2 · Máquinas de clase (m87, DVWA y Web for Pentester)', apunte: '02-hacking-aplicaciones-web',
+    descripcion: 'Las cuatro máquinas que enlaza la UD2 en Blackboard: la práctica (m87, la de las 14 flags), DVWA 1.0.7 y Web for Pentester I y II. No son cajas de Vagrant: la app descarga la imagen, la crea en VirtualBox con la red en NAT y reenvía su web a 127.0.0.1 (solo se ve desde tu equipo).',
+    aviso: 'Solo VirtualBox en Intel/AMD (son imágenes de 32/64 bits x86). Descargas: m87 936 MB, DVWA 503 MB, Web for Pentester 180 MB y II 370 MB. Atácalas desde Kali o desde el navegador de tu equipo; son vulnerables a propósito y no deben quedar expuestas.',
+    maquinas: [
+      { nombre: 'm87', imagen: { url: 'https://download.vulnhub.com/m87/m87.zip', fichero: 'm87.zip', tam: 936801025 }, ram: 1024, cpus: 1, puertos: [[80, 8101]] },
+      { nombre: 'dvwa', imagen: { url: 'https://download.vulnhub.com/dvwa/DVWA-1.0.7.iso', fichero: 'DVWA-1.0.7.iso', tam: 503031808 }, ostype: 'Debian', ram: 1024, cpus: 1, puertos: [[80, 8102]] },
+      { nombre: 'wfp1', imagen: { url: 'https://isos.pentesterlab.com/web_for_pentester_i386.iso', fichero: 'web_for_pentester_i386.iso', tam: 180355072 }, ostype: 'Debian', ram: 512, cpus: 1, puertos: [[80, 8103]] },
+      { nombre: 'wfp2', imagen: { url: 'https://download.vulnhub.com/pentesterlab/web_for_pentester_II.iso', fichero: 'web_for_pentester_II.iso', tam: 370147328 }, ostype: 'Debian', ram: 512, cpus: 1, puertos: [[80, 8104]] },
+    ],
+    ejercicios: [
+      { titulo: 'Crea y arranca una máquina', texto: 'Pulsa «Descargar y crear» en la máquina que quieras (la descarga se reanuda si se corta) y después «Iniciar». Las ISO arrancan como un CD en vivo.' },
+      { titulo: 'm87 · práctica de la UD2 (14 flags, 6 pt)', texto: 'Es la máquina de la Práctica de HE UD2. La web está en http://127.0.0.1:8101. Enumera, busca cada flag y documenta cómo la encontraste (herramienta, petición, evidencia).' },
+      { titulo: 'DVWA 1.0.7', texto: 'http://127.0.0.1:8102 · usuario admin, contraseña password. Empieza en la pestaña DVWA Security y cambia el nivel (low, medium, high) para ver cómo se defiende cada fallo.' },
+      { titulo: 'Web for Pentester I', texto: 'http://127.0.0.1:8103 · ejercicios de XSS, inyección SQL, directory traversal, inclusión de ficheros, inyección de comandos y subida de ficheros.' },
+      { titulo: 'Web for Pentester II', texto: 'http://127.0.0.1:8104 · autenticación, captchas, inyección en MongoDB y más.' },
+      { titulo: 'Atacar desde Kali', texto: 'Para usar herramientas de Kali contra ellas, las máquinas deben estar en la misma red: cambia el adaptador en VirtualBox (Configuración › Red) a «Red solo-anfitrión», o usa el navegador de tu equipo y Burp/ZAP apuntando a 127.0.0.1.' },
+    ] },
+  { id: 'pps-vulnweb', sigla: 'pps', titulo: 'UD1 · Lab Vulnweb (OWASP Top 10:2025 en Docker)', apunte: '03-1-lab-vulnweb',
+    descripcion: 'Ubuntu Server con Docker para desplegar vulnweb.zip, la aplicación Flask deliberadamente insegura del Tema 3.1 (una lección por categoría del OWASP Top 10:2025). Se abre desde tu equipo en http://127.0.0.1:8888.',
+    maquinas: [{ nombre: 'ubuntu', box: 'ubuntu', ip: '192.168.56.67', ram: 2048, cpus: 2, puertos: [[8888, 8888]], script: APT + DOCKER + PAQ('unzip', 'docker-compose-v2 || apt-get install -y docker-compose') }],
+    ejercicios: [
+      { titulo: '1 · Sube vulnweb.zip', texto: 'Descárgalo de Blackboard y súbelo con «Subir fichero» (queda en /home/vagrant, sin descomprimir).' },
+      { titulo: '2 · Descomprime', texto: 'El directorio que se crea es vulnweb (la diapositiva 4 dice cd vulnweb.zip: errata).', maquina: 'ubuntu', comando: 'cd ~ && unzip -o vulnweb.zip && ls vulnweb' },
+      { titulo: '3 · Despliega', texto: 'Dentro de vulnweb, con docker-compose.yml presente.', maquina: 'ubuntu', comando: 'cd ~/vulnweb && (sudo docker compose up -d --build || sudo docker-compose up -d --build)' },
+      { titulo: '4 · Comprueba', texto: 'Debe responder en el 8888; también desde tu navegador en http://127.0.0.1:8888 (rutas /a01/ a /a10/).', maquina: 'ubuntu', comando: 'curl -s -o /dev/null -w "%{http_code}\\n" http://127.0.0.1:8888/' },
+      { titulo: '5 · Una lección por categoría', texto: 'Recorre A01-A10, explota cada fallo con la ayuda de los scripts de scripts/exploits y propón el arreglo.' },
+    ] },
+  { id: 'pps-peps-web', sigla: 'pps', titulo: 'UD2 · peps-web: Ubuntu Server y Apache2 bastionados', apunte: 'ud2-02-hardening-ubuntu-apache',
+    descripcion: 'El caso peps-web.local de los Temas 2 y 3: un Ubuntu Server limpio para cerrar el host (UFW, SSH, Fail2Ban), publicar el sitio con Apache2 y endurecerlo con las 8 medidas, y un cliente para probarlo desde fuera.',
+    maquinas: [
+      { nombre: 'pepsweb', box: 'ubuntu', ip: '192.168.56.68', ram: 1024, cpus: 1, puertos: [[80, 8089], [443, 8444]], script: APT + PAQ('apache2', 'ufw', 'fail2ban', 'lynis') + 'systemctl disable --now apache2 || true\n' },
+      { nombre: 'cliente', box: 'ubuntu', ip: '192.168.56.69', ram: 512, cpus: 1, script: ATACANTE },
+    ],
+    ejercicios: [
+      { titulo: 'Paso 0 · Instantánea', texto: 'Antes de tocar nada, desde «Terminal en la carpeta»: vagrant snapshot save base.' },
+      { titulo: 'Fase 1 · Entender el servidor', texto: 'Qué corre, quién escucha y qué usuarios hay.', maquina: 'pepsweb', comando: 'lsb_release -d; ss -tulpn; getent passwd | cut -d: -f1 | head -30' },
+      { titulo: 'Fase 2 · Cerrar el host: UFW', texto: 'Denegar entrante, permitir saliente y abrir solo lo necesario. Permite SSH ANTES de activarlo.', maquina: 'pepsweb', comando: 'sudo ufw status verbose' },
+      { titulo: 'Fase 2 · SSH y Fail2Ban', texto: 'Configura sshd (PermitRootLogin, MaxAuthTries) y las jaulas de Fail2Ban; si te baneas a ti mismo, entra por la consola de la VM, no por SSH.', maquina: 'pepsweb', comando: 'sudo sshd -T | grep -Ei "permitrootlogin|maxauthtries|passwordauthentication"; sudo fail2ban-client status' },
+      { titulo: 'Fase 3 · Publicar peps-web.local', texto: 'Crea el VirtualHost, a2ensite, apache2ctl configtest («Syntax OK») y reload. Por IP sigue saliendo la página por defecto: Apache elige el sitio por la cabecera Host.', maquina: 'cliente', comando: 'curl -sI http://192.168.56.68/ -H "Host: peps-web.local" | head -5' },
+      { titulo: 'Fase 4 · Endurecer Apache (8 medidas)', texto: 'ServerTokens Prod y ServerSignature Off, sin listados, módulos de seguridad (headers, rewrite, ssl), mod_evasive, límites globales, TLS 1.2/1.3 y vigilancia de registros.', maquina: 'cliente', comando: 'curl -sI http://192.168.56.68/ | grep -i "^server"' },
+      { titulo: 'Comprobar desde fuera', texto: 'Cabeceras y TLS del sitio ya bastionado (acepta el certificado autofirmado).', maquina: 'cliente', comando: 'curl -skI https://192.168.56.68/ -H "Host: peps-web.local" | head -12; echo | openssl s_client -connect 192.168.56.68:443 2>/dev/null | grep -E "Protocol|Cipher"' },
+      { titulo: 'Lynis antes y después', texto: 'Compara el hardening index del servidor limpio con el final.', maquina: 'pepsweb', comando: 'sudo lynis audit system --quick --no-colors 2>/dev/null | grep "Hardening index"' },
+    ] },
+  { id: 'pps-movil', sigla: 'pps', titulo: 'UD1 · Misión móvil segura (MobSF y análisis del APK)', apunte: '04-seguridad-apps-moviles',
+    descripcion: 'Ubuntu con Docker, MobSF (análisis estático del APK), JADX y las herramientas de línea de comandos de Android para la práctica «Misión móvil segura» y el EJ3 de la Práctica 1. MobSF se abre en http://127.0.0.1:8000.',
+    aviso: 'Pide 6 GB de RAM y 4 CPU (MobSF es pesado). Sube el APK del profesor con «Subir fichero»; nunca analices el APK en tu móvil personal.',
+    maquinas: [{ nombre: 'mobsf', box: 'ubuntu', ip: '192.168.56.74', ram: 6144, cpus: 4, puertos: [[8000, 8000]], script: APT + DOCKER + PAQ('openjdk-17-jdk-headless', 'unzip', 'aapt', 'adb', 'jadx || true') + "docker rm -f mobsf >/dev/null 2>&1; docker run -d --name mobsf --restart unless-stopped -p 8000:8000 opensecurity/mobile-security-framework-mobsf:latest\n" }],
+    ejercicios: [
+      { titulo: 'Misión 0 · Reglas', texto: 'Anota app, versión, emulador, host de API autorizado y usa solo datos ficticios.' },
+      { titulo: 'MobSF en marcha', texto: 'La primera vez tarda en descargar la imagen. Entra en http://127.0.0.1:8000 (usuario y contraseña mobsf/mobsf).', maquina: 'mobsf', comando: 'docker ps --filter name=mobsf; curl -s -o /dev/null -w "%{http_code}\\n" http://127.0.0.1:8000' },
+      { titulo: 'Misión 1 · Permisos (25 min)', texto: 'Sube el APK con «Subir fichero», revisa sus permisos y propón el mínimo. Evidencia: tabla permiso | función | decisión | prueba.', maquina: 'mobsf', comando: 'cd ~ && for f in *.apk; do aapt dump permissions "$f"; done' },
+      { titulo: 'Misión 2 · Qué revela el paquete (30 min)', texto: 'Sube el APK a MobSF, busca la cadena señuelo DEMO_API_KEY y explica cómo confirmar un hallazgo sin reutilizar la credencial.' },
+      { titulo: 'Misión 3 · La compra sospechosa (40 min)', texto: 'Con ZAP como proxy, captura la petición de compra. Si la ficha lo autoriza, repite una compra de sandbox cambiando solo el precio del cliente.' },
+      { titulo: 'Misión 4 y 5 · MASVS e informe', texto: 'Clasifica hallazgos por MASVS (STORAGE, NETWORK, PLATFORM, CODE, RESILIENCE, PRIVACY), propón el arreglo y prepara el informe de 2 minutos. Censura tokens y claves en las capturas.' },
+    ] },
+  { id: 'pps-ansible', sigla: 'pps', titulo: 'UD2 · Tema 4: Vagrant y Ansible (varias máquinas)', apunte: 'ud2-03-cloud-init-multipass',
+    descripcion: 'Un nodo de control con Ansible y dos servidores Ubuntu gestionados, para practicar el «día 2»: mantener la configuración bastionada en varias máquinas con un inventario y un playbook.',
+    aviso: 'El Tema 4 aún no está publicado en el Brain: este laboratorio solo prepara las máquinas y unos primeros ejercicios genéricos.',
+    maquinas: [
+      { nombre: 'control', box: 'ubuntu', ip: '192.168.56.71', ram: 1024, cpus: 1, script: APT + PAQ('ansible', 'sshpass', 'openssh-client') + HOSTS([['192.168.56.72', 'web1'], ['192.168.56.73', 'web2']]) },
+      { nombre: 'web1', box: 'ubuntu', ip: '192.168.56.72', ram: 512, cpus: 1, script: APT + PAQ('python3') + USUARIO_DEBIL('ansible', 'ansible') + SSH_CON_CLAVE },
+      { nombre: 'web2', box: 'ubuntu', ip: '192.168.56.73', ram: 512, cpus: 1, script: APT + PAQ('python3') + USUARIO_DEBIL('ansible', 'ansible') + SSH_CON_CLAVE },
+    ],
+    ejercicios: [
+      { titulo: 'Inventario', texto: 'Crea ~/inventario.ini con un grupo [web] (web1, web2) y ansible_user=ansible, ansible_password=ansible, ansible_become_pass=ansible.' },
+      { titulo: 'Ping a todas las máquinas', texto: 'Comprueba la conexión con el módulo ping (acepta las claves de host la primera vez).', maquina: 'control', comando: 'cd ~ && printf "[web]\\nweb1\\nweb2\\n[web:vars]\\nansible_user=ansible\\nansible_password=ansible\\nansible_become_pass=ansible\\nansible_host_key_checking=False\\n" > inventario.ini && ANSIBLE_HOST_KEY_CHECKING=False ansible -i inventario.ini web -m ping' },
+      { titulo: 'Playbook: bastionado repetible', texto: 'Escribe un playbook que instale ufw, abra solo SSH y HTTP, y aplique el mismo hardening de SSH que hiciste a mano. Ejecútalo dos veces: la segunda no debe cambiar nada (idempotencia).' },
     ] },
 ];
 
