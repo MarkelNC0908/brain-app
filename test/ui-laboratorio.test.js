@@ -74,7 +74,7 @@ const LB = require('../src/laboratorio.js'), os = require('os'), fs = require('f
 
   // ---- Editor: duplicar y guardar un laboratorio propio ----
   btn('Duplicar y editar').click(); await sleep(60);
-  t('el editor copia las máquinas con IP nueva libre', /Nuevo laboratorio/.test(tx('h1')) && $$('.lab-mform').length >= 2 && $$('.lab-mform input').some(i => /^192\.168\.56\.1\d\d$/.test(i.value)));
+  t('el editor copia las máquinas con IP nueva libre', /Nuevo laboratorio/.test(tx('h1')) && $$('.lab-mform').length >= 2 && $$('.lab-mform input').some(i => /^192\.168\.56\.(7[5-9]|[89]\d)$/.test(i.value)));
   const tit = $('.lab-form input'); tit.value = 'Mi DVWA'; tit.dispatchEvent(new w.Event('input'));
   btn('Guardar').click(); await sleep(300);
   const g = llam.find(l => l[0] === 'guardar');

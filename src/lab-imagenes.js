@@ -26,6 +26,7 @@ function descarga(url, destino, { modulo, signal, progreso, redirs = 5, tamEsper
       }
       if (r.statusCode === 416 && ya > 0) { r.resume(); try { fs.unlinkSync(parcial); } catch {} return descarga(url, destino, { modulo, signal, progreso, redirs, tamEsperado }).then(res, rej); }   // el .part no encaja: se empieza de nuevo
       if (r.statusCode !== 200 && r.statusCode !== 206) { r.resume(); return rej(new Error(`el servidor respondió ${r.statusCode}`)); }
+      if (/text\/html/i.test(r.headers['content-type'] || '')) { r.resume(); try { fs.unlinkSync(parcial); } catch {} return rej(new Error('el servidor devolvió una página web y no la imagen (¿ha cambiado el enlace o pide iniciar sesión?)')); }
       const reanuda = r.statusCode === 206, total = (parseInt(r.headers['content-length'], 10) || 0) + (reanuda ? ya : 0);
       if (!reanuda) ya = 0;
       const limite = 64 * 1024 ** 3; if (total > limite) { r.resume(); return rej(new Error('el fichero es demasiado grande')); }
@@ -97,6 +98,12 @@ async function crearMaquina(ctx, { vbox, dirLab, labId, maquina, existentes, pla
   const im = maquina.imagen, nombre = nombreVM(labId, maquina.nombre), dir = dirImagenes(dirLab);
   if (existentes && existentes.has(nombre)) { ctx.anota(`\n${maquina.nombre}: ya está creada en VirtualBox (${nombre}).\n`); return true; }
   const fichero = path.join(dir, im.fichero);
+  // Espacio libre: la descarga, el ZIP descomprimido (otra vez su tamaño) y el disco de la máquina
+  if (!fs.existsSync(fichero) && im.tam) {
+    const necesario = im.tam * (im.formato === 'zip' ? 3.2 : 1.5); let libre = Infinity;
+    try { fs.mkdirSync(dir, { recursive: true }); const st = fs.statfsSync(dir); libre = st.bavail * st.bsize; } catch {}
+    if (libre < necesario) throw new Error(`falta espacio en el disco: hacen falta unos ${mb(necesario)} libres y hay ${mb(libre)}`);
+  }
   if (fs.existsSync(fichero)) ctx.anota(`\n${maquina.nombre}: ${im.fichero} ya estaba descargado.\n`);
   else {
     ctx.anota(`\n${maquina.nombre}: descargando ${im.fichero}${im.tam ? ' (' + mb(im.tam) + ')' : ''}…\n`);

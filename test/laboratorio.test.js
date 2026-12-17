@@ -127,7 +127,7 @@ else { console.log(JSON.stringify(a)); }`);
   const c2 = LB.catalogo(base); t('propios válidos al final del catálogo; los inválidos se ignoran', c2.length === cat.length + 1 && c2[c2.length - 1].origen === 'propio');
   t('slug para el id', LB.slug('Práctica 3 · BRS ¡ya!') === 'practica-3-brs-ya');
 
-  require('./laboratorio-imagenes.part.js')({ t, LB, cat, base, fs, path, sleep });
+  await require('./laboratorio-imagenes.part.js')({ t, LB, cat, base, fs, path, sleep });
   fs.rmSync(base, { recursive: true, force: true });
   console.log('ok', ok, 'ko', ko);
 })().catch(e => { console.log('FALLA excepción', e && e.stack); console.log('ok', ok, 'ko', ko + 1); process.exit(1); });

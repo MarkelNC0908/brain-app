@@ -34,6 +34,7 @@ module.exports = async function ({ t, LB, cat, base, fs, path, sleep }) {
   const srv = http.createServer((req, res) => {
     peticiones.push(req.url + ' ' + (req.headers.range || ''));
     if (req.url === '/redir') { res.writeHead(302, { Location: '/f.bin' }); return res.end(); }
+    if (req.url === '/html') { res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end('<html>login</html>'); }
     if (req.url === '/404') { res.writeHead(404); return res.end('no'); }
     if (req.url === '/corta') { res.writeHead(200, { 'Content-Length': 1000 }); res.write(Buffer.alloc(100)); return setTimeout(() => res.destroy(), 20); }
     const rg = /bytes=(\d+)-/.exec(req.headers.range || '');
@@ -49,6 +50,7 @@ module.exports = async function ({ t, LB, cat, base, fs, path, sleep }) {
   t('reanuda desde el .part con una petición Range', peticiones.some(p => p.endsWith('bytes=1000-')) && fs.readFileSync(path.join(dd, 'g.bin')).equals(datos));
   const falla = async (u, op) => { try { await IM.descarga(u, path.join(dd, 'h.bin'), { modulo: http, ...op }); return ''; } catch (e) { return e.message; } };
   t('un 404 es un error claro', /404/.test(await falla(`${U}/404`)));
+  t('una página HTML en lugar de la imagen se rechaza', /página web/.test(await falla(`${U}/html`)) && !fs.existsSync(path.join(dd, 'h.bin')));
   t('un tamaño distinto del esperado descarta el fichero', /tamaño no coincide/.test(await falla(`${U}/f.bin`, { tamEsperado: 123 })) && !fs.existsSync(path.join(dd, 'h.bin.part')) && !fs.existsSync(path.join(dd, 'h.bin')));
   t('una descarga cortada avisa y conserva lo bajado para reanudar', /se cortó/.test(await falla(`${U}/corta`)) && fs.existsSync(path.join(dd, 'h.bin.part')));
   const ac = new AbortController(); setTimeout(() => ac.abort(), 5); fs.rmSync(path.join(dd, 'h.bin.part'), { force: true });
@@ -69,6 +71,8 @@ module.exports = async function ({ t, LB, cat, base, fs, path, sleep }) {
   t('crear: descarga, y llama a createvm, modifyvm, storagectl y storageattach en ese orden', r1.ok && orden.map(l => l.split(' ')[0]).join() === 'createvm,modifyvm,storagectl,storageattach' && fs.existsSync(path.join(dirLab, 'imagenes', 'w.iso')));
   t('el nombre de la máquina en VirtualBox lleva el prefijo del laboratorio', orden[0].includes('brain-img-wfp1'));
   fs.writeFileSync(reg, '');
+  const rEsp = await ej.corre('img9', 'crear', async (ctx) => ({ code: (await IM.crearMaquina(ctx, { vbox: bin, dirLab, labId: 'img', maquina: { ...maq, imagen: { ...maq.imagen, fichero: 'enorme.iso', tam: 1e15 } }, existentes: new Set(), modulo: http })) ? 0 : 1 }));
+  t('antes de descargar comprueba el espacio libre y lo dice', !rEsp.ok && /falta espacio/.test(rEsp.msg || ej.registro('img9')));
   const r2 = await ej.corre('img1', 'crear', async (ctx) => ({ code: (await IM.crearMaquina(ctx, { vbox: bin, dirLab, labId: 'img', maquina: maq, existentes: new Set(['brain-img-wfp1']), modulo: http })) ? 0 : 1 }));
   t('si ya existe en VirtualBox no la vuelve a crear', r2.ok && fs.readFileSync(reg, 'utf8') === '');
   process.env.FALLA = 'modifyvm'; fs.writeFileSync(reg, '');
@@ -90,5 +94,11 @@ module.exports = async function ({ t, LB, cat, base, fs, path, sleep }) {
     const malos = []; for (const l of cat) { if (l.tipo === 'imagenes') continue; for (const [arch, proveedor] of [['arm64', 'virtualbox'], ['amd64', 'virtualbox'], ['amd64', 'hyperv'], ['arm64', 'parallels']]) { const f = path.join(base, 'v.rb'); fs.writeFileSync(f, LB.vagrantfile(l, { arch, proveedor })); if (spawnSync('ruby', ['-c', f]).status !== 0) malos.push(`${l.id}/${arch}/${proveedor}`); } }
     t('los Vagrantfile de todo el catálogo son Ruby válido en cada combinación de equipo' + (malos.length ? ' → ' + malos.slice(0, 5).join(' | ') : ''), !malos.length);
   }
+  // Los scripts de las máquinas Linux son bash: `ruby -c` no los mira, así que se comprueba la sintaxis aparte
+  { const malos = [], f = path.join(base, 'chk.sh'); const trozos = [];
+    for (const l of cat) for (const mq of l.maquinas) if (!mq.windows) for (const sc of [mq.script, ...(mq.pasos || []).map(p => p.script)]) if (sc) trozos.push([`${l.id}/${mq.nombre}`, sc]);
+    for (const c of Object.values(LB.BOXES)) for (const cj of c.cajas) if (cj.extra) trozos.push([cj.box + ' (extra)', cj.extra]);
+    for (const [n, sc] of trozos) { fs.writeFileSync(f, sc); if (spawnSync('bash', ['-n', f]).status !== 0) malos.push(n); }
+    t('los scripts bash de todo el catálogo tienen sintaxis válida (bash -n)' + (malos.length ? ' → ' + malos.join(', ') : ''), trozos.length > 25 && !malos.length); }
   t('Kali en ARM y en Intel no comparten script de aprovisionamiento', LB.vagrantfile(cat.find(l => l.id === 'gen-kali'), { arch: 'arm64', proveedor: 'virtualbox' }) !== LB.vagrantfile(cat.find(l => l.id === 'gen-kali'), { arch: 'amd64', proveedor: 'virtualbox' }));
 };

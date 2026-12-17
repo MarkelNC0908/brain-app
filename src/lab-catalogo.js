@@ -443,7 +443,7 @@ chown -R vagrant:vagrant /home/vagrant/stack
     ] },
   { id: 'pps-vulnweb', sigla: 'pps', titulo: 'UD1 · Lab Vulnweb (OWASP Top 10:2025 en Docker)', apunte: '03-1-lab-vulnweb',
     descripcion: 'Ubuntu Server con Docker para desplegar vulnweb.zip, la aplicación Flask deliberadamente insegura del Tema 3.1 (una lección por categoría del OWASP Top 10:2025). Se abre desde tu equipo en http://127.0.0.1:8888.',
-    maquinas: [{ nombre: 'ubuntu', box: 'ubuntu', ip: '192.168.56.67', ram: 2048, cpus: 2, puertos: [[8888, 8888]], script: APT + DOCKER + PAQ('unzip', 'docker-compose-v2 || apt-get install -y docker-compose') }],
+    maquinas: [{ nombre: 'ubuntu', box: 'ubuntu', ip: '192.168.56.67', ram: 2048, cpus: 2, puertos: [[8888, 8888]], script: APT + DOCKER + PAQ('unzip', 'docker-compose-v2') }],
     ejercicios: [
       { titulo: '1 · Sube vulnweb.zip', texto: 'Descárgalo de Blackboard y súbelo con «Subir fichero» (queda en /home/vagrant, sin descomprimir).' },
       { titulo: '2 · Descomprime', texto: 'El directorio que se crea es vulnweb (la diapositiva 4 dice cd vulnweb.zip: errata).', maquina: 'ubuntu', comando: 'cd ~ && unzip -o vulnweb.zip && ls vulnweb' },
@@ -470,7 +470,7 @@ chown -R vagrant:vagrant /home/vagrant/stack
   { id: 'pps-movil', sigla: 'pps', titulo: 'UD1 · Misión móvil segura (MobSF y análisis del APK)', apunte: '04-seguridad-apps-moviles',
     descripcion: 'Ubuntu con Docker, MobSF (análisis estático del APK), JADX y las herramientas de línea de comandos de Android para la práctica «Misión móvil segura» y el EJ3 de la Práctica 1. MobSF se abre en http://127.0.0.1:8000.',
     aviso: 'Pide 6 GB de RAM y 4 CPU (MobSF es pesado). Sube el APK del profesor con «Subir fichero»; nunca analices el APK en tu móvil personal.',
-    maquinas: [{ nombre: 'mobsf', box: 'ubuntu', ip: '192.168.56.74', ram: 6144, cpus: 4, puertos: [[8000, 8000]], script: APT + DOCKER + PAQ('openjdk-17-jdk-headless', 'unzip', 'aapt', 'adb', 'jadx || true') + "docker rm -f mobsf >/dev/null 2>&1; docker run -d --name mobsf --restart unless-stopped -p 8000:8000 opensecurity/mobile-security-framework-mobsf:latest\n" }],
+    maquinas: [{ nombre: 'mobsf', box: 'ubuntu', ip: '192.168.56.74', ram: 6144, cpus: 4, puertos: [[8000, 8000]], script: APT + DOCKER + PAQ('openjdk-17-jdk-headless', 'unzip', 'aapt', 'adb', 'jadx') + "docker rm -f mobsf >/dev/null 2>&1; docker run -d --name mobsf --restart unless-stopped -p 8000:8000 opensecurity/mobile-security-framework-mobsf:latest\n" }],
     ejercicios: [
       { titulo: 'Misión 0 · Reglas', texto: 'Anota app, versión, emulador, host de API autorizado y usa solo datos ficticios.' },
       { titulo: 'MobSF en marcha', texto: 'La primera vez tarda en descargar la imagen. Entra en http://127.0.0.1:8000 (usuario y contraseña mobsf/mobsf).', maquina: 'mobsf', comando: 'docker ps --filter name=mobsf; curl -s -o /dev/null -w "%{http_code}\\n" http://127.0.0.1:8000' },

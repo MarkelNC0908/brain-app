@@ -267,7 +267,8 @@ function labPlantilla() {
 function labIpLibre(def) {
   const usadas = new Set(); for (const l of (LAB.cat && LAB.cat.labs) || []) for (const m of l.maquinas) { if (m.ip) usadas.add(m.ip); for (const x of m.ips || []) usadas.add(x); }
   for (const m of def.maquinas) if (m.ip) usadas.add(m.ip);
-  for (let i = 100; i < 250; i++) { const ip = '192.168.56.' + i; if (!usadas.has(ip)) return ip; } return '';
+  // 75-99: por debajo del DHCP que VirtualBox activa por defecto en su red solo-anfitrión (192.168.56.101-254) y por encima de las del catálogo (hasta la .74)
+  for (let i = 75; i < 100; i++) { const ip = '192.168.56.' + i; if (!usadas.has(ip)) return ip; } return '';
 }
 function labEditor() {
   const d = LAB.editor; doc.replaceChildren();
@@ -331,7 +332,7 @@ if (labDisponible()) {
   window.brain.onLabSalida && window.brain.onLabSalida((id, txt) => { LAB.salida[id] = labAnade(LAB.salida[id], txt); if (view === 'laboratorio') labPintaSalida(id); });
   window.brain.onLabFin && window.brain.onLabFin((id, accion, r) => {
     delete LAB.ocupado[id];
-    if (r && !r.ok && !r.cancelado && view !== 'laboratorio') toast(`Laboratorio: vagrant ${accion} falló (código ${r.code}). Mira la salida en Laboratorio.`, 7000);
+    if (r && !r.ok && !r.cancelado && view !== 'laboratorio') toast(`Laboratorio: «${accion}» falló (código ${r.code}). Mira la salida en Laboratorio.`, 7000);
     if (view === 'laboratorio') { if (LAB.abierto === id && !LAB.editor) { labPinta(); labRefrescaMaquinas(id); } else if (!LAB.abierto && !LAB.editor) labCarga(false); }
     if (accion !== 'comando' && accion !== 'status' && LAB.cat) window.brain.labCatalogo().then(c => { if (c && c.ok) { LAB.cat = c; if (view === 'laboratorio' && !LAB.abierto && !LAB.editor) labLista(); } });
   });
