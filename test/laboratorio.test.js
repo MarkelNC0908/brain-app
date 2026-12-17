@@ -35,7 +35,7 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
     const [e1, l1] = LB.limpiaLab(raro); const f = path.join(base, 'raro.rb'); fs.writeFileSync(f, LB.vagrantfile(l1) + '\n');
     const prueba = path.join(base, 'prueba.rb'); fs.writeFileSync(prueba, '$s = []\nclass Falso\n  def method_missing(n, *a, &b)\n    $s << a[1][:inline] if n == :provision\n    b.call(self, self) if b\n    self\n  end\n  def respond_to_missing?(*); true; end\nend\nmodule Vagrant; def self.configure(v); yield Falso.new; end; end\nload ARGV[0]\nprint $s.join\n');
     const r = spawnSync('ruby', [prueba, f], { encoding: 'utf8' });
-    t('título y script con comillas, #{…} y acentos graves no se ejecutan ni se rompen', !e1 && r.status === 0 && r.stdout === 'echo "#{`id`}" $HOME \'x\'\nEND\n');
+    t('título y script con comillas, #{…} y acentos graves no se ejecutan ni se rompen', !e1 && r.status === 0 && r.stdout.replace(/\r\n/g, '\n') === 'echo "#{`id`}" $HOME \'x\'\nEND\n');
   }
   // ---- Validación (lo que entra en el Vagrantfile) ----
   const malo = (m) => LB.limpiaLab({ id: 'x-1', titulo: 'x', maquinas: [m] })[0];

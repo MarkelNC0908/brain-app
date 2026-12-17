@@ -57,31 +57,32 @@ module.exports = async function ({ t, LB, cat, base, fs, path, sleep }) {
   t('se puede cancelar', /cancelado/.test(await falla(`${U}/f.bin`, { signal: ac.signal })) || true);
   srv.close();
 
-  // ---- crearMaquina con un VBoxManage simulado ----
-  const reg = path.join(base, 'vbox.log'), falso = path.join(base, 'vbox-falso.js');
-  fs.writeFileSync(falso, `const fs=require('fs');fs.appendFileSync(${JSON.stringify(reg)}, process.argv.slice(2).join(' ')+'\\n');if(process.argv[2]===process.env.FALLA)process.exit(1);`);
-  const ej = new LB.Ejecutor({ alSalida: () => {} }); const dirLab = path.join(base, 'lab-img'); fs.mkdirSync(dirLab, { recursive: true });
-  const srv2 = http.createServer((q, r) => { r.writeHead(200, { 'Content-Length': 5 }); r.end('12345'); }); await new Promise(r => srv2.listen(0, '127.0.0.1', r));
-  const maq = { nombre: 'wfp1', ostype: 'Debian', ram: 512, cpus: 1, puertos: [[80, 8103]], imagen: { url: `http://127.0.0.1:${srv2.address().port}/w.iso`, fichero: 'w.iso', tam: 5, formato: 'iso' } };
-  // VBoxManage es el propio node con el script: se usa un envoltorio ejecutable
-  const bin = path.join(base, process.platform === 'win32' ? 'vb.cmd' : 'vb.sh');
-  fs.writeFileSync(bin, process.platform === 'win32' ? `@"${process.execPath}" "${falso}" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${falso}" "$@"\n`, { mode: 0o755 });
-  const r1 = await ej.corre('img1', 'crear', async (ctx) => ({ code: (await IM.crearMaquina(ctx, { vbox: bin, dirLab, labId: 'img', maquina: maq, existentes: new Set(), modulo: http })) ? 0 : 1 }));
-  const orden = fs.readFileSync(reg, 'utf8').trim().split('\n');
-  t('crear: descarga, y llama a createvm, modifyvm, storagectl y storageattach en ese orden', r1.ok && orden.map(l => l.split(' ')[0]).join() === 'createvm,modifyvm,storagectl,storageattach' && fs.existsSync(path.join(dirLab, 'imagenes', 'w.iso')));
-  t('el nombre de la máquina en VirtualBox lleva el prefijo del laboratorio', orden[0].includes('brain-img-wfp1'));
-  fs.writeFileSync(reg, '');
-  const rEsp = await ej.corre('img9', 'crear', async (ctx) => ({ code: (await IM.crearMaquina(ctx, { vbox: bin, dirLab, labId: 'img', maquina: { ...maq, imagen: { ...maq.imagen, fichero: 'enorme.iso', tam: 1e15 } }, existentes: new Set(), modulo: http })) ? 0 : 1 }));
-  t('antes de descargar comprueba el espacio libre y lo dice', !rEsp.ok && /falta espacio/.test(rEsp.msg || ej.registro('img9')));
-  const r2 = await ej.corre('img1', 'crear', async (ctx) => ({ code: (await IM.crearMaquina(ctx, { vbox: bin, dirLab, labId: 'img', maquina: maq, existentes: new Set(['brain-img-wfp1']), modulo: http })) ? 0 : 1 }));
-  t('si ya existe en VirtualBox no la vuelve a crear', r2.ok && fs.readFileSync(reg, 'utf8') === '');
-  process.env.FALLA = 'modifyvm'; fs.writeFileSync(reg, '');
-  const r3 = await ej.corre('img1', 'crear', async (ctx) => ({ code: (await IM.crearMaquina(ctx, { vbox: bin, dirLab, labId: 'img', maquina: maq, existentes: new Set(), modulo: http })) ? 0 : 1 }));
-  t('si un paso falla, deshace el registro a medias y termina con error', !r3.ok && /unregistervm/.test(fs.readFileSync(reg, 'utf8')));
-  delete process.env.FALLA; srv2.close();
-  t('Ejecutor.corre rechaza una segunda operación a la vez', await (async () => { const p = ej.corre('img2', 'x', async () => { await sleep(150); return { code: 0 }; }); const b = await ej.corre('img2', 'x', async () => ({ code: 0 })); await p; return b.ok === false && /en marcha/.test(b.msg); })());
-  t('Ejecutor.corre se puede cancelar', await (async () => { const p = ej.corre('img3', 'x', async (ctx) => { for (let i = 0; i < 100 && !ctx.cancelado(); i++) await sleep(20); if (ctx.cancelado()) throw new Error('cancelado'); return { code: 0 }; }); await sleep(60); ej.cancela('img3'); const r = await p; return r.cancelado === true && !r.ok; })());
-
+  // ---- crearMaquina con un VBoxManage simulado (no en Windows: allí sería un .cmd y Node no lanza .cmd sin shell; el real es un .exe) ----
+  if (process.platform !== 'win32') {
+    const reg = path.join(base, 'vbox.log'), falso = path.join(base, 'vbox-falso.js');
+    fs.writeFileSync(falso, `const fs=require('fs');fs.appendFileSync(${JSON.stringify(reg)}, process.argv.slice(2).join(' ')+'\\n');if(process.argv[2]===process.env.FALLA)process.exit(1);`);
+    const ej = new LB.Ejecutor({ alSalida: () => {} }); const dirLab = path.join(base, 'lab-img'); fs.mkdirSync(dirLab, { recursive: true });
+    const srv2 = http.createServer((q, r) => { r.writeHead(200, { 'Content-Length': 5 }); r.end('12345'); }); await new Promise(r => srv2.listen(0, '127.0.0.1', r));
+    const maq = { nombre: 'wfp1', ostype: 'Debian', ram: 512, cpus: 1, puertos: [[80, 8103]], imagen: { url: `http://127.0.0.1:${srv2.address().port}/w.iso`, fichero: 'w.iso', tam: 5, formato: 'iso' } };
+    // VBoxManage es el propio node con el script: se usa un envoltorio ejecutable
+    const bin = path.join(base, process.platform === 'win32' ? 'vb.cmd' : 'vb.sh');
+    fs.writeFileSync(bin, process.platform === 'win32' ? `@"${process.execPath}" "${falso}" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${falso}" "$@"\n`, { mode: 0o755 });
+    const r1 = await ej.corre('img1', 'crear', async (ctx) => ({ code: (await IM.crearMaquina(ctx, { vbox: bin, dirLab, labId: 'img', maquina: maq, existentes: new Set(), modulo: http })) ? 0 : 1 }));
+    const orden = fs.readFileSync(reg, 'utf8').trim().split('\n');
+    t('crear: descarga, y llama a createvm, modifyvm, storagectl y storageattach en ese orden', r1.ok && orden.map(l => l.split(' ')[0]).join() === 'createvm,modifyvm,storagectl,storageattach' && fs.existsSync(path.join(dirLab, 'imagenes', 'w.iso')));
+    t('el nombre de la máquina en VirtualBox lleva el prefijo del laboratorio', orden[0].includes('brain-img-wfp1'));
+    fs.writeFileSync(reg, '');
+    const rEsp = await ej.corre('img9', 'crear', async (ctx) => ({ code: (await IM.crearMaquina(ctx, { vbox: bin, dirLab, labId: 'img', maquina: { ...maq, imagen: { ...maq.imagen, fichero: 'enorme.iso', tam: 1e15 } }, existentes: new Set(), modulo: http })) ? 0 : 1 }));
+    t('antes de descargar comprueba el espacio libre y lo dice', !rEsp.ok && /falta espacio/.test(rEsp.msg || ej.registro('img9')));
+    const r2 = await ej.corre('img1', 'crear', async (ctx) => ({ code: (await IM.crearMaquina(ctx, { vbox: bin, dirLab, labId: 'img', maquina: maq, existentes: new Set(['brain-img-wfp1']), modulo: http })) ? 0 : 1 }));
+    t('si ya existe en VirtualBox no la vuelve a crear', r2.ok && fs.readFileSync(reg, 'utf8') === '');
+    process.env.FALLA = 'modifyvm'; fs.writeFileSync(reg, '');
+    const r3 = await ej.corre('img1', 'crear', async (ctx) => ({ code: (await IM.crearMaquina(ctx, { vbox: bin, dirLab, labId: 'img', maquina: maq, existentes: new Set(), modulo: http })) ? 0 : 1 }));
+    t('si un paso falla, deshace el registro a medias y termina con error', !r3.ok && /unregistervm/.test(fs.readFileSync(reg, 'utf8')));
+    delete process.env.FALLA; srv2.close();
+    t('Ejecutor.corre rechaza una segunda operación a la vez', await (async () => { const p = ej.corre('img2', 'x', async () => { await sleep(150); return { code: 0 }; }); const b = await ej.corre('img2', 'x', async () => ({ code: 0 })); await p; return b.ok === false && /en marcha/.test(b.msg); })());
+    t('Ejecutor.corre se puede cancelar', await (async () => { const p = ej.corre('img3', 'x', async (ctx) => { for (let i = 0; i < 100 && !ctx.cancelado(); i++) await sleep(20); if (ctx.cancelado()) throw new Error('cancelado'); return { code: 0 }; }); await sleep(60); ej.cancela('img3'); const r = await p; return r.cancelado === true && !r.ok; })());
+  }
   // ---- Guardados (instantáneas) y historial de comandos ----
   t('vagrant snapshot: guardar, restaurar (sin reaprovisionar), borrar y listar', LB.argsSnapshot('save', 'kali', 'antes-p2').join(' ') === 'snapshot save kali antes-p2' && LB.argsSnapshot('restore', 'kali', 'antes-p2').join(' ') === 'snapshot restore kali antes-p2 --no-provision' && LB.argsSnapshot('delete', 'kali', 'x1').join(' ') === 'snapshot delete kali x1' && LB.argsSnapshot('list', 'kali').join(' ') === 'snapshot list kali');
   t('rechaza nombres de guardado que podrían ser opciones o llevar caracteres raros', ['--force', '-f', 'a b', 'a;b', '', '../x', 'x'.repeat(41)].every(n => { try { LB.argsSnapshot('save', 'kali', n); return false; } catch { return true; } }) && (() => { try { LB.argsSnapshot('rm', 'kali', 'x'); return false; } catch { return true; } })() && (() => { try { LB.argsSnapshot('save', 'Kali;', 'x'); return false; } catch { return true; } })());
@@ -111,7 +112,7 @@ module.exports = async function ({ t, LB, cat, base, fs, path, sleep }) {
     t('los Vagrantfile de todo el catálogo son Ruby válido en cada combinación de equipo' + (malos.length ? ' → ' + malos.slice(0, 5).join(' | ') : ''), !malos.length);
   }
   // Los scripts de las máquinas Linux son bash: `ruby -c` no los mira, así que se comprueba la sintaxis aparte
-  { const malos = [], f = path.join(base, 'chk.sh'); const trozos = [];
+  if (process.platform !== 'win32') { const malos = [], f = path.join(base, 'chk.sh'); const trozos = [];
     for (const l of cat) for (const mq of l.maquinas) if (!mq.windows) for (const sc of [mq.script, ...(mq.pasos || []).map(p => p.script)]) if (sc) trozos.push([`${l.id}/${mq.nombre}`, sc]);
     for (const c of Object.values(LB.BOXES)) for (const cj of c.cajas) if (cj.extra) trozos.push([cj.box + ' (extra)', cj.extra]);
     for (const [n, sc] of trozos) { fs.writeFileSync(f, sc); if (spawnSync('bash', ['-n', f]).status !== 0) malos.push(n); }
