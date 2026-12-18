@@ -67,8 +67,11 @@ function localizaNueva(plat, stage) {
 // Lee un fichero de un .asar sin dependencias. Formato (el de @electron/asar): 4 bytes = 4, 4 bytes = tamaño del «pickle» de la cabecera,
 // y dentro del pickle: 4 bytes de tamaño, 4 bytes con la longitud del JSON y el JSON con el árbol { files: { nombre: { offset, size } } }.
 // Los datos de los ficheros empiezan justo después del pickle (8 + tamaño). Devuelve el Buffer o null.
+// OJO: dentro de Electron el «fs» normal trata cualquier .asar como una carpeta virtual y openSync falla; el .asar de la versión nueva hay que leerlo como
+// fichero con «original-fs» (en Node puro no existe y se usa fs)
+const fsRaw = (() => { try { return require('original-fs'); } catch { return fs; } })();
 function leeDeAsar(asar, ruta) {
-  let fd; try {
+  const fs = fsRaw; let fd; try {
     fd = fs.openSync(asar, 'r'); const cab = Buffer.alloc(16); if (fs.readSync(fd, cab, 0, 16, 0) !== 16) return null;
     const tamPickle = cab.readUInt32LE(4), lenJson = cab.readUInt32LE(12); if (cab.readUInt32LE(0) !== 4 || lenJson > 64 * 1024 * 1024 || lenJson + 8 > tamPickle) return null;
     const js = Buffer.alloc(lenJson); fs.readSync(fd, js, 0, lenJson, 16);

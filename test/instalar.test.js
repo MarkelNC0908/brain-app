@@ -65,5 +65,13 @@ t('scripts de macOS/Linux con restauración y sin datos incrustados', /mv "\$BAC
     const r2 = await I._extraer('win32', zw, path.join(tmp, 'st-w2'), [{ cmd: '/no/existe/tar.exe', args: [] }]);
     t('Windows: si todo falla, el mensaje dice el motivo', !r2.ok && /No se pudo extraer el \.zip · tar\.exe: .*ENOENT/.test(r2.msg)); }
   { const w = I.scriptDe('win32').texto; t('Windows: el script no borra su propia carpeta mientras se ejecuta', !/rmdir[^\n]*%STAGE%/.test(w) && /goto relanza/.test(w)); }
+  // Regresión 1.0.37: dentro de Electron el fs normal no puede abrir un .asar como fichero y la versión del .zip salía vacía («La versión del .zip (?) no es la esperada»)
+  { const el = (() => { try { return require('electron'); } catch { return ''; } })();
+    if (typeof el === 'string' && el && fs.existsSync(el)) {
+      const base = path.join(tmp, 'asar-e'), src = path.join(base, 'src'), dir = path.join(base, 'Brain-win32-x64');
+      fs.mkdirSync(src, { recursive: true }); fs.mkdirSync(path.join(dir, 'resources'), { recursive: true }); fs.writeFileSync(path.join(src, 'package.json'), '{"name":"brain","version":"9.8.7"}');
+      await require('@electron/asar').createPackage(src, path.join(dir, 'resources', 'app.asar'));
+      const out = execFileSync(el, ['-e', `require(${JSON.stringify(path.resolve(__dirname, '../src/instalar.js'))})._versionApp('win32', ${JSON.stringify(dir)}).then(v => console.log('V=' + v))`], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, encoding: 'utf8' });
+      t('Electron: lee la versión de un app.asar extraído', /V=9\.8\.7/.test(out)); } }
   I.limpiaRestos(tmp); fs.rmSync(tmp, { recursive: true, force: true }); console.log('ok', ok, 'ko', ko); process.exit(0);
 })();
