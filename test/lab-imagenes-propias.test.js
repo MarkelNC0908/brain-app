@@ -4,7 +4,7 @@ let ok = 0, ko = 0; const t = (n, c) => { c ? ok++ : (ko++, console.log('FALLA',
 (async () => {
   const mk = (o = {}) => LB.limpiaLab({ id: 'mi-lab', titulo: 'x', tipo: 'imagenes', maquinas: [{ nombre: 'kali', arch: 'arm64', ostype: 'Debian_arm64', disco: 20, ram: 2048, cpus: 2, imagen: { local: '/Users/a/kali arm64.iso' }, ...o }] }, 'propio');
   const [e, lab] = mk(); const m = lab && lab.maquinas[0];
-  t('imagen local válida (con espacios en el nombre)', !e && m.imagen.local === '/Users/a/kali arm64.iso' && m.imagen.fichero === 'kali_arm64.iso' && m.imagen.url === '' && m.arch === 'arm64' && m.disco === 20);
+  t('imagen local válida (con espacios en el nombre)', !e && m.imagen.local === path.normalize('/Users/a/kali arm64.iso') && m.imagen.fichero === 'kali_arm64.iso' && m.imagen.url === '' && m.arch === 'arm64' && m.disco === 20);
   t('ruta relativa rechazada', !!mk({ imagen: { local: 'kali.iso' } })[0]);
   t('extensión no permitida', !!mk({ imagen: { local: '/a/b.exe' } })[0]);
   t('ruta con salto de línea rechazada', !!mk({ imagen: { local: '/a/b\n.iso' } })[0]);
