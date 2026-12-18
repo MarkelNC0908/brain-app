@@ -5,7 +5,7 @@
 // El progreso de los ejercicios se guarda en este equipo por perfil (localStorage brain-lab{-perfil}).
 
 const LAB_K = 'brain-lab';
-const LAB = { est: null, cat: null, filtro: 'todas', abierto: null, editor: null, estados: {}, salida: {}, ocupado: {}, cargando: false, err: '' };
+const LAB = { usu: {}, est: null, cat: null, filtro: 'todas', abierto: null, editor: null, estados: {}, salida: {}, ocupado: {}, cargando: false, err: '' };
 const labDisponible = () => !!(window.brain && window.brain.labEstado);
 const labK = () => LAB_K + (typeof sufPerfil === 'function' ? sufPerfil() : '');
 function labLeeProg() { try { return JSON.parse(localStorage.getItem(labK()) || '{}') || {}; } catch { return {}; } }
@@ -15,7 +15,7 @@ const labNomArea = (s) => (typeof NOMBRES !== 'undefined' && NOMBRES[s]) || (LAB
 const labColor = (s) => (typeof COLOR !== 'undefined' && COLOR[s]) || (typeof COLOR_DEF !== 'undefined' && COLOR_DEF[s]) || 'var(--acc)';
 const labRam = (mb) => (mb >= 1024 ? (Math.round(mb / 102.4) / 10).toString().replace('.', ',') + ' GB' : mb + ' MB');
 const LAB_EST = { running: ['Encendida', 'ok'], poweroff: ['Apagada', ''], aborted: ['Apagada (interrumpida)', 'warn'], saved: ['Suspendida', 'warn'], suspended: ['Suspendida', 'warn'], paused: ['En pausa', 'warn'], stopped: ['Apagada', ''], shutoff: ['Apagada', ''], not_created: ['Sin crear', 'mut'], unknown: ['Desconocido', 'mut'] };
-const LAB_ACC = { up: 'Levantando', halt: 'Parando', reload: 'Reiniciando', provision: 'Aprovisionando', destroy: 'Destruyendo', suspend: 'Suspendiendo', resume: 'Reanudando', comando: 'Ejecutando un comando', subir: 'Subiendo un fichero', crear: 'Descargando y creando la máquina', iniciar: 'Iniciando', snapshot: 'Guardando, restaurando o borrando un guardado', parar: 'Parando', apagar: 'Apagando', destruir: 'Destruyendo' };
+const LAB_ACC = { usuario: 'Creando el usuario', up: 'Levantando', halt: 'Parando', reload: 'Reiniciando', provision: 'Aprovisionando', destroy: 'Destruyendo', suspend: 'Suspendiendo', resume: 'Reanudando', comando: 'Ejecutando un comando', subir: 'Subiendo un fichero', crear: 'Descargando y creando la máquina', iniciar: 'Iniciando', snapshot: 'Guardando, restaurando o borrando un guardado', parar: 'Parando', apagar: 'Apagando', destruir: 'Destruyendo' };
 const labBtn = (txt, fn, cls, title) => { const b = el('button', cls || null, txt); b.type = 'button'; if (title) b.title = title; b.onclick = fn; return b; };
 
 function showLaboratorio(push = true) {
@@ -36,10 +36,10 @@ const labDe = (id) => ((LAB.cat && LAB.cat.labs) || []).find(l => l.id === id);
 function labPinta() {
   if (view !== 'laboratorio') return;
   if (!labDisponible()) { doc.replaceChildren(el('h1', null, 'Laboratorio'), el('p', 'lead', 'El laboratorio de máquinas virtuales solo está en la app de escritorio.')); return; }
-  if (LAB.editor) return labEditor();
-  const l = LAB.abierto && labDe(LAB.abierto);
-  if (l) return labDetalle(l);
-  LAB.abierto = null; labLista();
+  if (typeof labTabsMuestra === 'function' && labTabsMuestra()) return;   // hay una pestaña de consola activa
+  if (LAB.editor) labEditor();
+  else { const l = LAB.abierto && labDe(LAB.abierto); if (l) labDetalle(l); else { LAB.abierto = null; labLista(); } }
+  if (typeof labTabsBarra === 'function') labTabsBarra();   // barra de pestañas encima, si hay consolas abiertas
 }
 
 // ---- Estado de Vagrant y del proveedor ----
@@ -91,7 +91,8 @@ function labLista() {
   if (!filtros.some(([k]) => k === LAB.filtro)) LAB.filtro = 'todas';
   for (const [k, t] of filtros) { const c = el('button', 'chip' + (LAB.filtro === k ? ' on' : ''), t); c.type = 'button'; c.setAttribute('aria-pressed', String(LAB.filtro === k)); c.onclick = () => { LAB.filtro = k; labLista(); }; chips.append(c); }
   const nuevo = labBtn('＋ Nuevo laboratorio', () => { LAB.editor = labPlantilla(); labPinta(); }, 'chip', 'Crea un laboratorio con tus máquinas y tu script');
-  chips.append(nuevo); doc.append(chips);
+  const nuevoImg = labBtn('＋ Con mis ISO / OVA / ZIP', () => { LAB.editor = labPlantillaImg(); labPinta(); }, 'chip', 'Crea un laboratorio con máquinas a partir de imágenes de tu equipo (ISO, OVA, OVF o ZIP con una OVA)');
+  chips.append(nuevo, nuevoImg); doc.append(chips);
   const pasa = (l) => LAB.filtro === 'todas' || l.sigla === LAB.filtro || l.origen === LAB.filtro || (LAB.filtro === 'creadas' && l.creadas && l.creadas.length);
   const por = {}; for (const l of labs.filter(pasa)) (por[l.sigla] ||= []).push(l);
   for (const s of Object.keys(por).sort((a, b) => orden(a).localeCompare(orden(b)))) {
@@ -112,7 +113,8 @@ function labLista() {
   if (!Object.keys(por).length) doc.append(el('p', 'dsub', 'Ningún laboratorio con ese filtro.'));
   const pie = el('p', 'dsub lab-pie'); pie.textContent = 'También puedes guardar laboratorios en tu Brain: una nota con «type: laboratorio» en recursos/ o laboratorios/ de una asignatura, con su Vagrantfile en un bloque ```ruby y un apartado «## » por ejercicio (con su comando en un bloque ```bash y «máquina: nombre»).'; doc.append(pie);
 }
-function labAbre(id) { LAB.abierto = id; LAB.editor = null; labPinta(); labRefrescaMaquinas(id); if (!LAB.salida[id]) window.brain.labRegistro(id).then(r => { if (r && r.ok && r.texto && !LAB.salida[id]) { LAB.salida[id] = r.texto; labPintaSalida(id); } if (r && r.ocupado && !LAB.ocupado[id]) { LAB.ocupado[id] = 'en marcha'; labPinta(); } }); }
+async function labCargaUsuarios(id) { if (!window.brain.labUsuarioLee) return; const r = await window.brain.labUsuarioLee(id); if (r && r.ok) { LAB.usu[id] = r.usuarios || {}; if (view === 'laboratorio' && LAB.abierto === id && typeof labPintaMaquinas === 'function') { const l = labDe(id); if (l && !labTabsActiva()) labPintaMaquinas(l); } } }
+function labAbre(id) { LAB.abierto = id; LAB.editor = null; labPinta(); labRefrescaMaquinas(id); labCargaUsuarios(id); if (!LAB.salida[id]) window.brain.labRegistro(id).then(r => { if (r && r.ok && r.texto && !LAB.salida[id]) { LAB.salida[id] = r.texto; labPintaSalida(id); } if (r && r.ocupado && !LAB.ocupado[id]) { LAB.ocupado[id] = 'en marcha'; labPinta(); } }); }
 
 // ---- Detalle de un laboratorio ----
 async function labRefrescaMaquinas(id) {
@@ -164,7 +166,7 @@ function labDetalle(l) {
   const mq = el('div', 'lab-maqs'); mq.id = 'lab-maqs'; doc.append(el('h2', null, 'Máquinas'), mq); labPintaMaquinas(l);
   // Salida de vagrant
   const sh = el('div', 'lab-sh'); sh.append(el('h2', null, 'Salida'), labBtn('Comandos', () => labComandos(l.id), null, 'Ventana con las órdenes que ejecuta Brain (vagrant, VBoxManage) en este laboratorio'), labBtn('Limpiar', () => { LAB.salida[l.id] = ''; labPintaSalida(l.id); }), ...(img ? [] : [labBtn('Ver Vagrantfile', () => labVerVagrantfile(l))]), labBtn('Abrir carpeta', () => window.brain.labCarpeta(l.id)), ...(img ? [] : [labBtn('Terminal en la carpeta', () => labTerminal(l, ''), null, 'Abre la terminal integrada en la carpeta del laboratorio (vagrant status)')]));
-  if (l.origen === 'propio') sh.append(labBtn('Editar', () => { LAB.editor = JSON.parse(JSON.stringify({ id: l.id, sigla: l.sigla, titulo: l.titulo, descripcion: l.descripcion, maquinas: l.maquinas, ejercicios: l.ejercicios })); labPinta(); }));
+  if (l.origen === 'propio') sh.append(labBtn('Editar', () => { LAB.editor = JSON.parse(JSON.stringify({ id: l.id, tipo: l.tipo, sigla: l.sigla, titulo: l.titulo, descripcion: l.descripcion, maquinas: l.maquinas, ejercicios: l.ejercicios })); labPinta(); }));
   if (l.origen !== 'brain' && !img) sh.append(labBtn('Duplicar y editar', () => { LAB.editor = JSON.parse(JSON.stringify({ sigla: l.sigla, titulo: l.titulo + ' (mío)', descripcion: l.descripcion, maquinas: l.maquinas.map(m => ({ ...m, ip: '' })), ejercicios: l.ejercicios })); labPinta(); }, null, 'Copia este laboratorio a «Mis laboratorios» para cambiar máquinas, scripts o ejercicios'));
   const pre = el('pre', 'lab-salida'); pre.id = 'lab-salida'; pre.setAttribute('aria-live', 'polite'); pre.tabIndex = 0;
   doc.append(sh, pre); labPintaSalida(l.id);
@@ -209,17 +211,21 @@ function labPintaMaquinas(l) {
     const s = est[m.nombre], [txt, cls] = LAB_EST[s] || (s ? [s, 'mut'] : ['…', 'mut']);
     const f = el('div', 'lab-maq'), info = el('div', 'lab-mi');
     const t = el('b', null, m.nombre); t.append(el('span', 'lab-st ' + cls, txt)); info.append(t);
-    const det = [m.caja, m.imagen && m.imagen.tam && labRam(Math.round(m.imagen.tam / 1048576)) + ' de descarga' + (desc[m.nombre] ? ' (ya descargada)' : ''), m.ip && ('IP ' + [m.ip, ...(m.ips || [])].join(', ')), m.ram ? labRam(m.ram) + (m.cpus ? ` · ${m.cpus} CPU` : '') : '', ...(m.puertos || []).map(([g, h]) => `puerto ${g} → 127.0.0.1:${h}`)].filter(Boolean).join(' · ');
+    const det = [m.caja, m.imagen && (m.imagen.local ? 'fichero local ' + m.imagen.fichero + (desc[m.nombre] ? '' : ' (¡no se encuentra!)') + (m.arch === 'arm64' ? ' · ARM' : '') : m.imagen.tam && labRam(Math.round(m.imagen.tam / 1048576)) + ' de descarga' + (desc[m.nombre] ? ' (ya descargada)' : '')), m.ip && ('IP ' + [m.ip, ...(m.ips || [])].join(', ')), m.ram ? labRam(m.ram) + (m.cpus ? ` · ${m.cpus} CPU` : '') : '', ...(m.puertos || []).map(([g, h]) => `puerto ${g} → 127.0.0.1:${h}`), (LAB.usu[l.id] || {})[m.nombre] ? `usuario ${LAB.usu[l.id][m.nombre].nombre}${LAB.usu[l.id][m.nombre].sudo ? ' (admin)' : ''}` : ''].filter(Boolean).join(' · ');
     info.append(el('span', 'dsub', det)); f.append(info);
     const ac = el('div', 'acts2'), enc = s === 'running';
     if (img) {
-      if (!s || s === 'not_created') ac.append(labBtn('Descargar y crear', () => labImg(l, 'crear', m.nombre), 'pri', 'Descarga la imagen, la prepara y crea la máquina en VirtualBox'));
+      if (!s || s === 'not_created') ac.append(labBtn(m.imagen && m.imagen.local ? 'Crear máquina' : 'Descargar y crear', () => labImg(l, 'crear', m.nombre), 'pri', m.imagen && m.imagen.local ? 'Crea la máquina en VirtualBox con tu fichero (sin copiarlo)' : 'Descarga la imagen, la prepara y crea la máquina en VirtualBox'));
       else if (enc) ac.append(labBtn('Parar', () => labImg(l, 'parar', m.nombre), null, 'Pulsa el botón de apagado (ACPI)'), labBtn('Apagar de golpe', () => labImg(l, 'apagar', m.nombre), 'lab-peligro', 'Corta la corriente de la máquina'));
-      else ac.append(labBtn('Iniciar', () => labImg(l, 'iniciar', m.nombre), 'pri', 'Abre la máquina en una ventana de VirtualBox'));
+      else ac.append(labBtn('Abrir en pestaña', () => labTabsPantalla(l, m, true), 'pri', 'Enciende la máquina sin ventana de VirtualBox y la muestra aquí, en una pestaña'), labBtn('Iniciar', () => labImg(l, 'iniciar', m.nombre), null, 'Abre la máquina en una ventana de VirtualBox'));
+      if (enc) ac.append(labBtn('Pantalla', () => labTabsPantalla(l, m, false), null, 'Ver la máquina en una pestaña (capturas en vivo y teclado)'));
       if (s && s !== 'not_created') ac.append(labBtn('Guardados', () => labGuardados(l, m.nombre), null, 'Guarda el estado de la máquina y vuelve a él cuando quieras'), labBtn('Destruir…', () => labImg(l, 'destruir', m.nombre), 'lab-peligro'));
     } else {
       ac.append(enc ? labBtn('Parar', () => labHaz(l, 'halt', m.nombre)) : labBtn('Arrancar', () => labHaz(l, s === 'saved' || s === 'suspended' ? 'resume' : 'up', m.nombre), 'pri'));
-      ac.append(labBtn(m.windows ? 'Escritorio remoto' : 'SSH', () => labTerminal(l, m.nombre), null, m.windows ? 'vagrant rdp en la terminal integrada' : 'Abre vagrant ssh en la terminal integrada'));
+      if (m.windows) ac.append(labBtn('Escritorio remoto', () => labTerminal(l, m.nombre), null, 'vagrant rdp en la terminal integrada'));
+      else ac.append(labBtn('SSH', () => labTabsSsh(l, m), enc ? 'pri' : null, 'Abre la máquina en una pestaña con su propia sesión SSH (varias a la vez)'), labBtn('Terminal de abajo', () => labTerminal(l, m.nombre), null, 'Abre vagrant ssh en la terminal integrada del panel inferior'));
+      if (enc) ac.append(labBtn('Pantalla', () => labTabsPantalla(l, m, false), null, 'Ver la pantalla de la máquina en una pestaña (capturas en vivo y teclado, sin ratón)'));
+      if (!m.windows) ac.append(labBtn('Usuario…', () => labUsuario(l, m), null, 'Crea un usuario propio en esta máquina (con tu clave SSH) y entra con él en lugar de «vagrant»'));
       ac.append(labBtn('Subir fichero', () => labSubir(l, m.nombre), null, 'Copia un fichero de tu equipo a la máquina (vagrant upload): enunciados, APK, instaladores, scripts'));
       if (s && s !== 'not_created') ac.append(labBtn('Guardados', () => labGuardados(l, m.nombre), null, 'Guarda el estado de la máquina y vuelve a él cuando quieras (vagrant snapshot)'), labBtn('Destruir…', () => labHaz(l, 'destroy', m.nombre), 'lab-peligro'));
     }
@@ -264,6 +270,35 @@ async function labVerVagrantfile(l, restaurar) {
 // ---- Guardados (instantáneas) de una máquina ----
 const labDosc = (n) => String(n).padStart(2, '0');
 function labNombreGuardado() { const d = new Date(); return `guardado-${d.getFullYear()}${labDosc(d.getMonth() + 1)}${labDosc(d.getDate())}-${labDosc(d.getHours())}${labDosc(d.getMinutes())}`; }
+// Usuario propio de una máquina: nombre, rol y clave pública SSH. Sin contraseñas: la clave pública no es secreta y la privada no sale de tu equipo.
+async function labUsuario(l, m) {
+  const act = (LAB.usu[l.id] || {})[m.nombre] || null, d = { nombre: act ? act.nombre : '', sudo: act ? act.sudo : true, clave: act ? act.clave : '', clavePriv: act ? act.clavePriv : '' };
+  const ov = el('div', 'ov lab-ov'), box = el('div', 'box lab-gbox'); ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-label', 'Usuario de ' + m.nombre);
+  const cerrar = () => { ov.remove(); document.removeEventListener('keydown', esc, true); }, esc = (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); cerrar(); } };
+  const nom = el('input'); nom.value = d.nombre; nom.maxLength = 31; nom.spellcheck = false; nom.placeholder = 'p. ej. alumno'; nom.setAttribute('aria-label', 'Nombre de usuario'); nom.autocapitalize = 'off';
+  const rol = el('select'); rol.setAttribute('aria-label', 'Rol'); for (const [v, t] of [['admin', 'Administrador (sudo sin contraseña)'], ['normal', 'Usuario normal (sin sudo)']]) { const o = el('option', null, t); o.value = v; rol.append(o); } rol.value = d.sudo ? 'admin' : 'normal';
+  const clave = el('textarea'); clave.value = d.clave; clave.rows = 3; clave.spellcheck = false; clave.placeholder = 'ssh-ed25519 AAAA… (el contenido de tu fichero .pub)'; clave.setAttribute('aria-label', 'Clave pública SSH');
+  const priv = el('div', 'dsub', d.clavePriv ? 'Clave privada: ' + d.clavePriv : 'Sin clave privada indicada: la pestaña SSH usará las claves de tu agente SSH o de ~/.ssh.');
+  const msg = el('p', 'lab-aviso'); msg.hidden = true;
+  const err = (t) => { msg.textContent = t; msg.hidden = !t; };
+  const usa = async (r) => { if (!r || !r.ok) { if (!(r && r.cancelado)) err((r && r.msg) || 'No se pudo leer la clave'); return; } err(''); clave.value = r.clave; d.clavePriv = r.clavePriv || ''; priv.textContent = d.clavePriv ? 'Clave privada: ' + d.clavePriv : 'No encuentro la clave privada junto a ese .pub: la pestaña SSH usará tu agente SSH o ~/.ssh.'; };
+  const fila = (t, c) => { const f = el('label', 'lab-uf'); f.append(el('span', 'dsub', t), c); return f; };
+  const bots = el('div', 'acts2'); bots.append(labBtn('Usar mi clave (~/.ssh)', async () => usa(await window.brain.labUsuarioMiClave()), null, 'Lee tu clave pública (id_ed25519.pub o similar) de ~/.ssh'), labBtn('Elegir fichero .pub…', async () => usa(await window.brain.labUsuarioElige())));
+  box.append(el('h3', null, `Usuario · ${m.nombre}`),
+    el('p', 'dsub', 'Crea un usuario propio en esta máquina, además de «vagrant». Se crea al arrancarla (y ahora, si ya está encendida) y la pestaña SSH entra con él. No se guarda ninguna contraseña: solo entra con tu clave SSH.'),
+    fila('Nombre de usuario', nom), fila('Rol', rol), fila('Clave pública SSH', clave), bots, priv, msg);
+  const row = el('div', 'row');
+  const guarda = async () => {
+    err(''); d.nombre = nom.value.trim(); d.sudo = rol.value === 'admin'; d.clave = clave.value.trim();
+    const r = await window.brain.labUsuarioGuarda(l.id, m.nombre, { nombre: d.nombre, sudo: d.sudo, clave: d.clave, clavePriv: d.clavePriv });
+    if (!r || !r.ok) return err((r && r.msg) || 'No se pudo guardar');
+    cerrar(); await labCargaUsuarios(l.id); labPinta();
+    if ((LAB.estados[l.id] || {})[m.nombre] === 'running') { toast(`Creando el usuario «${d.nombre}»…`, 4000); labHaz(l, 'usuario', m.nombre); } else toast(`Usuario «${d.nombre}» guardado: se creará al arrancar la máquina`, 5000);
+  };
+  const quita = async () => { const r = await window.brain.labUsuarioGuarda(l.id, m.nombre, null); if (!r || !r.ok) return err((r && r.msg) || 'No se pudo quitar'); cerrar(); await labCargaUsuarios(l.id); labPinta(); toast('Usuario quitado de la configuración (la máquina conserva el que ya creó; destrúyela y vuelve a crearla para borrarlo)', 7000); };
+  row.append(labBtn('Guardar', guarda, 'pri')); if (act) row.append(labBtn('Quitar usuario', quita, 'lab-peligro')); row.append(labBtn('Cancelar', cerrar)); box.append(row);
+  ov.append(box); ov.onclick = (ev) => { if (ev.target === ov) cerrar(); }; document.addEventListener('keydown', esc, true); document.body.append(ov); nom.focus();
+}
 async function labGuardados(l, maquina) {
   const ov = el('div', 'ov lab-ov'), box = el('div', 'box lab-gbox'); ov.setAttribute('role', 'dialog'); ov.setAttribute('aria-label', 'Guardados de ' + maquina);
   const cerrar = () => { ov.remove(); document.removeEventListener('keydown', esc, true); }, esc = (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); cerrar(); } };
@@ -327,6 +362,9 @@ async function labComandos(labId) {
 function labUpsertCmd(lista, c) { const i = lista.findIndex(x => x.n === c.n); if (i >= 0) lista[i] = c; else lista.push(c); }
 
 // ---- Editor de laboratorios propios ----
+const LAB_OSTIPOS = [['Ubuntu_64', 'Ubuntu (Intel/AMD)'], ['Debian_64', 'Debian / Kali (Intel/AMD)'], ['Windows11_64', 'Windows 11 (Intel/AMD)'], ['Windows2022_64', 'Windows Server 2022 (Intel/AMD)'], ['Linux_64', 'Otro Linux (Intel/AMD)'], ['Ubuntu_arm64', 'Ubuntu (ARM, Mac con chip M)'], ['Debian_arm64', 'Debian / Kali (ARM)'], ['Windows11_arm64', 'Windows 11 (ARM)'], ['Other_arm64', 'Otro (ARM)']];
+function labPlantillaImg() { return { tipo: 'imagenes', sigla: 'general', titulo: '', descripcion: '', maquinas: [labMaqImg(1)], ejercicios: [] }; }
+const labMaqImg = (n) => ({ nombre: 'maquina' + n, imagen: { local: '' }, arch: 'amd64', ostype: 'Linux_64', disco: 20, ram: 2048, cpus: 2, puertos: [] });
 function labPlantilla() {
   return { sigla: 'general', titulo: '', descripcion: '', maquinas: [{ nombre: 'maquina1', box: 'ubuntu', ip: '', ram: 1024, cpus: 1, script: 'export DEBIAN_FRONTEND=noninteractive\napt-get update -y\napt-get install -y curl\n', puertos: [] }], ejercicios: [] };
 }
@@ -336,11 +374,33 @@ function labIpLibre(def) {
   // 75-99: por debajo del DHCP que VirtualBox activa por defecto en su red solo-anfitrión (192.168.56.101-254) y por encima de las del catálogo (hasta la .74)
   for (let i = 75; i < 100; i++) { const ip = '192.168.56.' + i; if (!usadas.has(ip)) return ip; } return '';
 }
+// Una máquina a partir de una imagen del equipo: fichero (ISO/OVA/OVF/ZIP), arquitectura, sistema, recursos y disco (solo ISO)
+function labFormImg(d, m, i, c, fila, campo, inp) {
+  m.imagen = m.imagen || { local: '' };
+  const nom = (p) => (p || '').split(/[\\/]/).pop();
+  const ruta = el('span', 'dsub', m.imagen.local ? nom(m.imagen.local) + '  —  ' + m.imagen.local : (m.imagen.url ? 'Descarga: ' + m.imagen.url : 'Ningún fichero elegido'));
+  const elige = labBtn('Elegir fichero…', async () => {
+    const r = await window.brain.labElegirImagen(); if (!r || !r.ok) { if (!(r && r.cancelado)) toast((r && r.msg) || 'No se pudo leer el fichero'); return; }
+    m.imagen = { local: r.ruta, sha256: m.imagen.sha256 || '' }; m.arch = r.arch; m.ostype = r.ostype; if (!m.nombre || /^maquina\d+$/.test(m.nombre)) m.nombre = r.nombre.toLowerCase().replace(/\.[^.]+$/, '').replace(/[^a-z0-9]+/g, '-').replace(/^[^a-z]+/, '').slice(0, 24) || m.nombre;
+    if (!/\.iso$/i.test(r.nombre)) m.disco = 0; labEditor();
+  }, 'pri');
+  const fl = el('div', 'lab-uf'); fl.append(el('span', 'dsub', 'Imagen'), ruta); const bb = el('div', 'acts2'); bb.append(elige); fl.append(bb);
+  fila.append(campo('Nombre', inp(m.nombre, v => m.nombre = v.toLowerCase(), 'kali')));
+  const sa = el('select'); for (const [v, t] of [['amd64', 'Intel/AMD (64 bits)'], ['arm64', 'ARM (Mac con chip M)']]) { const o = el('option', null, t); o.value = v; sa.append(o); } sa.value = m.arch === 'arm64' ? 'arm64' : 'amd64'; sa.onchange = () => { m.arch = sa.value; if (!(m.ostype || '').endsWith(m.arch === 'arm64' ? '_arm64' : '_64')) { m.ostype = m.arch === 'arm64' ? 'Other_arm64' : 'Linux_64'; labEditor(); } };
+  const so = el('select'); for (const [v, t] of LAB_OSTIPOS) { const o = el('option', null, t); o.value = v; so.append(o); } so.value = m.ostype || 'Linux_64'; so.onchange = () => m.ostype = so.value;
+  fila.append(campo('Procesador de la imagen', sa), campo('Sistema', so));
+  const f2 = el('div', 'lab-frow'); f2.append(campo('RAM (MB)', inp(m.ram, v => m.ram = +v, '2048', 'number')), campo('CPU', inp(m.cpus, v => m.cpus = +v, '2', 'number')));
+  if (/\.iso$/i.test((m.imagen.local || m.imagen.fichero || ''))) f2.append(campo('Disco nuevo (GB, 0 = sin disco, modo live)', inp(m.disco, v => m.disco = +v, '20', 'number')));
+  c.append(fila, fl, f2);
+  c.append(campo('Puertos reenviados a 127.0.0.1', inp((m.puertos || []).map(([g, h]) => `${g}:${h}`).join(', '), v => { m.puertos = v.split(/[,\s]+/).filter(Boolean).map(x => x.split(':').map(Number)).filter(x => x.length === 2); }, 'máquina:equipo, p. ej. 80:8080')));
+  c.append(campo('sha256 del fichero (opcional: si no coincide no se crea la máquina)', inp(m.imagen.sha256 || '', v => m.imagen.sha256 = v.trim().toLowerCase(), '64 caracteres hexadecimales')));
+  if (d.maquinas.length > 1) c.append(labBtn('Quitar esta máquina', () => { d.maquinas.splice(i, 1); labEditor(); }, 'lab-peligro'));
+}
 function labEditor() {
-  const d = LAB.editor; doc.replaceChildren();
-  const top = el('div', 'lab-top'); top.append(labBtn('‹ Cancelar', () => { LAB.editor = null; labPinta(); })); doc.append(top, el('h1', null, d.id ? 'Editar laboratorio' : 'Nuevo laboratorio'));
-  doc.append(el('p', 'lead', 'Elige las máquinas (caja, IP en la red privada, memoria) y el script de instalación de cada una. Se guarda solo en este equipo y genera su Vagrantfile.'));
-  for (const m of d.maquinas) if (!m.ip) m.ip = labIpLibre(d);
+  const d = LAB.editor, img = d.tipo === 'imagenes'; doc.replaceChildren();
+  const top = el('div', 'lab-top'); top.append(labBtn('‹ Cancelar', () => { LAB.editor = null; labPinta(); })); doc.append(top, el('h1', null, d.id ? 'Editar laboratorio' : img ? 'Nuevo laboratorio con tus imágenes' : 'Nuevo laboratorio'));
+  doc.append(el('p', 'lead', img ? 'Elige para cada máquina un fichero de tu equipo: una ISO (instalador o live), una OVA/OVF o un ZIP con una OVA. Brain la crea en VirtualBox sin copiar el fichero ni subirlo a ningún sitio. Solo vale una imagen de la misma arquitectura que tu equipo.' : 'Elige las máquinas (caja, IP en la red privada, memoria) y el script de instalación de cada una. Se guarda solo en este equipo y genera su Vagrantfile.'));
+  if (!img) for (const m of d.maquinas) if (!m.ip) m.ip = labIpLibre(d);
   const campo = (etq, inp) => { const l = el('label', 'lab-campo'); l.append(el('span', null, etq), inp); return l; };
   const inp = (v, on, ph, tipo) => { const i = el('input'); i.type = tipo || 'text'; i.value = v == null ? '' : v; if (ph) i.placeholder = ph; i.oninput = () => on(i.value); return i; };
   const f = el('div', 'lab-form');
@@ -355,6 +415,7 @@ function labEditor() {
   d.maquinas.forEach((m, i) => {
     const c = el('div', 'lab-mform');
     const fila = el('div', 'lab-frow');
+    if (img) { labFormImg(d, m, i, c, fila, campo, inp); doc.append(c); return; }
     fila.append(campo('Nombre', inp(m.nombre, v => m.nombre = v.toLowerCase(), 'atacante')));
     const sb = el('select'); for (const [k, t] of Object.entries(cajas)) { const o = el('option', null, t); o.value = k; sb.append(o); } const ot = el('option', null, 'Otra caja de Vagrant Cloud…'); ot.value = '__otra'; sb.append(ot);
     const libre = inp(cajas[m.box] ? '' : m.box, v => m.box = v.trim(), 'usuario/caja, p. ej. generic/alpine319'); libre.hidden = !!cajas[m.box];
@@ -369,7 +430,8 @@ function labEditor() {
     if (d.maquinas.length > 1) c.append(labBtn('Quitar esta máquina', () => { d.maquinas.splice(i, 1); labEditor(); }, 'lab-peligro'));
     doc.append(c);
   });
-  if (d.maquinas.length < 8) doc.append(labBtn('＋ Añadir máquina', () => { d.maquinas.push({ nombre: 'maquina' + (d.maquinas.length + 1), box: 'ubuntu', ip: labIpLibre(d), ram: 1024, cpus: 1, script: '', puertos: [] }); labEditor(); }, 'chip'));
+  if (d.maquinas.length < 8 && img) doc.append(labBtn('＋ Añadir máquina', () => { d.maquinas.push(labMaqImg(d.maquinas.length + 1)); labEditor(); }, 'chip'));
+  else if (d.maquinas.length < 8) doc.append(labBtn('＋ Añadir máquina', () => { d.maquinas.push({ nombre: 'maquina' + (d.maquinas.length + 1), box: 'ubuntu', ip: labIpLibre(d), ram: 1024, cpus: 1, script: '', puertos: [] }); labEditor(); }, 'chip'));
   doc.append(el('h2', null, 'Ejercicios'));
   d.ejercicios.forEach((ej, i) => {
     const c = el('div', 'lab-mform'), fila = el('div', 'lab-frow');

@@ -8,7 +8,7 @@ const LB = require('../src/laboratorio.js'), os = require('os'), fs = require('f
   let ok = 0, ko = 0; const t = (n, c) => { c ? ok++ : (ko++, console.log('FALLA', n)); };
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'brain-labui-'));
   const labs = LB.catalogo(base).map(l => ({ ...l, ram: LB.ramTotal(l), compat: LB.compatibilidad(l, { arch: 'arm64', proveedor: 'virtualbox' }), creadas: l.id === 'he-web' ? ['victima'] : [], ocupado: false, maquinas: l.maquinas.map(m => ({ ...m, caja: (LB.BOXES[m.box] || {}).nombre || m.box })) }));
-  const llam = []; let vagrantOk = false, estados = { atacante: 'not_created', victima: 'running' };
+  const usuarios = {}; const llam = []; let vagrantOk = false, estados = { atacante: 'not_created', victima: 'running' };
   const brain = {
     labEstado: async () => ({ ok: true, vagrant: vagrantOk ? { ok: true, ruta: '/opt/homebrew/bin/vagrant', version: '2.4.3' } : { ok: false, ruta: '', version: '' }, proveedores: [{ id: 'virtualbox', nombre: 'VirtualBox', faltaPlugin: false }, { id: 'parallels', nombre: 'Parallels Desktop', faltaPlugin: true, plugin: 'vagrant-parallels' }], preferido: 'auto', proveedor: 'virtualbox', todos: Object.entries(LB.PROVEEDORES).map(([id, p]) => ({ id, nombre: p.nombre })), arch: 'arm64', plataforma: 'darwin', carpeta: '/datos/laboratorios' }),
     labCatalogo: async () => ({ ok: true, areas: LB.AREAS, labs }),
@@ -22,6 +22,11 @@ const LB = require('../src/laboratorio.js'), os = require('os'), fs = require('f
     labGuardarPropio: async (d) => { llam.push(['guardar', d]); const [e, l] = LB.limpiaLab({ ...d, id: 'mio-' + LB.slug(d.titulo) }, 'propio'); if (e) return { ok: false, msg: e }; labs.push({ ...l, ram: LB.ramTotal(l), compat: { ok: true, motivos: [] }, creadas: [], maquinas: l.maquinas.map(m => ({ ...m, caja: m.box })) }); return { ok: true, id: l.id }; },
     labAjustes: async (p) => { llam.push(['ajustes', p]); return { ok: true }; },
     labSubir: async (id, m) => { llam.push(['subir', id, m]); return { ok: true, destino: '/home/vagrant/x.zip' }; },
+    labElegirImagen: async () => ({ ok: true, ruta: '/Users/x/kali-linux-2026.2-installer-arm64.iso', nombre: 'kali-linux-2026.2-installer-arm64.iso', tam: 3e9, arch: 'arm64', ostype: 'Debian_arm64' }),
+    labUsuarioLee: async (id) => ({ ok: true, usuarios: usuarios[id] || {} }),
+    labUsuarioGuarda: async (id, m, u) => { llam.push(['usuario', id, m, u]); if (u && !/^[a-z_][a-z0-9_-]*$/.test(u.nombre)) return { ok: false, msg: 'nombre no válido' }; usuarios[id] = usuarios[id] || {}; if (u) usuarios[id][m] = u; else delete usuarios[id][m]; return { ok: true }; },
+    labUsuarioMiClave: async () => ({ ok: true, clave: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl x@y', clavePriv: '/Users/x/.ssh/id_ed25519', fichero: 'id_ed25519.pub' }),
+    labUsuarioElige: async () => ({ ok: false, cancelado: true }),
     labSnapshots: async (id, m) => { llam.push(['snaps', id, m]); return { ok: true, lista: ['limpio', 'antes-de-hydra'] }; },
     labSnapshot: async (id, op, m, n) => { llam.push(['snapshot', id, op, m, n]); return { ok: true }; },
     labHistorial: async () => ({ ok: true, lista: [{ n: 1, lab: 'he-web', t: '2026-12-17T18:30:00.000Z', cmd: "cd '/d/he-web' && vagrant up --provider virtualbox --no-color", consulta: false, fin: true, code: 0, cancelado: false, ms: 83000, salida: 'Bringing machine up\nlisto' }, { n: 2, lab: 'he-web', t: '2026-12-17T18:31:00.000Z', cmd: "cd '/d/he-web' && vagrant status --machine-readable", consulta: true, fin: true, code: 0, cancelado: false, ms: 900, salida: '' }, { n: 3, lab: 'afi-forense', t: '2026-12-17T18:32:00.000Z', cmd: "cd '/d/afi' && vagrant halt", consulta: false, fin: true, code: 1, cancelado: false, ms: 1500, salida: 'error x' }] }),
@@ -117,12 +122,12 @@ const LB = require('../src/laboratorio.js'), os = require('os'), fs = require('f
   const fm = (n) => $$('.lab-maq').find(m => m.querySelector('b').textContent.startsWith(n));
   t('imágenes: sin cabecera de Vagrant, sin «Levantar todo» ni Vagrantfile ni SSH', !btn('Levantar todo') && !btn('Ver Vagrantfile') && !btn('Terminal en la carpeta') && !$$('.lab-maq button').some(b => b.textContent === 'SSH'));
   t('imágenes: avisa de que no valen en un Mac con chip M', /no las arranca/.test(tx('#doc')) || /Intel\/AMD/.test(tx('#doc')));
-  t('imágenes: cada máquina muestra su estado y su botón', fm('m87').querySelector('button').textContent === 'Descargar y crear' && fm('dvwa').querySelector('button').textContent === 'Iniciar' && fm('wfp1').querySelector('button').textContent === 'Parar' && /Apagar de golpe/.test(fm('wfp1').textContent));
+  t('imágenes: cada máquina muestra su estado y su botón', fm('m87').querySelector('button').textContent === 'Descargar y crear' && [...fm('dvwa').querySelectorAll('button')].map(b => b.textContent).join('|').startsWith('Abrir en pestaña|Iniciar') && fm('wfp1').querySelector('button').textContent === 'Parar' && /Apagar de golpe/.test(fm('wfp1').textContent));
   t('imágenes: indica el tamaño y si ya está descargada', /ya descargada/.test(fm('dvwa').textContent) && !/ya descargada/.test(fm('m87').textContent) && /8101/.test(fm('m87').textContent));
   fm('m87').querySelector('button').click(); await sleep(60);
   t('«Descargar y crear» lanza la acción crear de esa máquina y bloquea los botones', llam.some(l => l[0] === 'accion' && l[1] === 'he-ud2-imagenes' && l[2] === 'crear' && l[3] === 'm87') && /Descargando y creando/.test(tx('#doc')) && fm('dvwa').querySelector('button').disabled);
   w.__cb.onLabFin('he-ud2-imagenes', 'crear', { ok: true, code: 0 }); await sleep(120);
-  fm('dvwa').querySelector('button').click(); await sleep(60);
+  [...fm('dvwa').querySelectorAll('button')].find(b => b.textContent === 'Iniciar').click(); await sleep(60);
   t('«Iniciar» lanza iniciar', llam.some(l => l[0] === 'accion' && l[2] === 'iniciar' && l[3] === 'dvwa'));
   w.__cb.onLabFin('he-ud2-imagenes', 'iniciar', { ok: true, code: 0 }); await sleep(100);
   t('hay un botón para abrir la web reenviada (solo 127.0.0.1)', !!$$('.lab-maq button').find(b => /Abrir 8101/.test(b.textContent) && /127\.0\.0\.1:8101/.test(b.title)));
@@ -131,6 +136,32 @@ const LB = require('../src/laboratorio.js'), os = require('os'), fs = require('f
   const sb = $$('.lab-maq button').find(b => b.textContent === 'Subir fichero'); sb.click(); await sleep(60);
   t('«Subir fichero» pide a la app subir a esa máquina', llam.some(l => l[0] === 'subir' && l[1] === 'pps-vulnweb' && l[2] === 'ubuntu'));
   t('Vulnweb muestra el puerto 8888 y su botón de abrir', /127\.0\.0\.1:8888/.test(tx('#lab-maqs')) && !!$$('.lab-maq button').find(b => /Abrir 8888/.test(b.textContent)));
+  // ---- Usuario propio ----
+  const maqU = () => $$('.lab-maq').find(m => /ubuntu/.test(m.querySelector('b') ? m.querySelector('b').textContent : m.textContent)) || $$('.lab-maq')[0];
+  w.eval('LAB.ocupado = {}; labPinta(); labPintaMaquinas(labDe(LAB.abierto))'); await sleep(60);   // sin operaciones en marcha: los botones de máquina están activos
+  [...maqU().querySelectorAll('button')].find(b => b.textContent === 'Usuario…').click(); await sleep(100);
+  t('«Usuario…» abre el diálogo con nombre, rol y clave', !!$('.lab-gbox input') && !!$('.lab-gbox select') && !!$('.lab-gbox textarea'));
+  $('.lab-gbox input').value = 'Mal Nombre'; [...$$('.lab-gbox button')].find(b => b.textContent === 'Guardar').click(); await sleep(80);
+  t('un nombre inválido muestra el error y no cierra', /no válido/.test(tx('.lab-gbox')) && !!$('.lab-gbox'));
+  [...$$('.lab-gbox button')].find(b => /Usar mi clave/.test(b.textContent)).click(); await sleep(60);
+  t('«Usar mi clave» rellena la clave pública y recuerda la privada', /ssh-ed25519 AAAA/.test($('.lab-gbox textarea').value) && /id_ed25519/.test(tx('.lab-gbox')));
+  $('.lab-gbox input').value = 'alumno'; [...$$('.lab-gbox button')].find(b => b.textContent === 'Guardar').click(); await sleep(120);
+  const gu = llam.filter(l => l[0] === 'usuario').pop();
+  t('«Guardar» envía usuario, rol admin, clave y ruta privada', gu && gu[3].nombre === 'alumno' && gu[3].sudo === true && /^ssh-ed25519/.test(gu[3].clave) && gu[3].clavePriv === '/Users/x/.ssh/id_ed25519' && !$('.lab-gbox'));
+  t('la máquina muestra «usuario alumno (admin)»', /usuario alumno \(admin\)/.test(tx('#lab-maqs')));
+  t('SSH como pestaña, no la terminal de abajo, y «Terminal de abajo» aparte', !![...maqU().querySelectorAll('button')].find(b => b.textContent === 'SSH') && !![...maqU().querySelectorAll('button')].find(b => b.textContent === 'Terminal de abajo'));
+  // ---- Laboratorio con imágenes propias ----
+  w.eval('LAB.abierto = null; LAB.editor = null; labPinta()'); await sleep(60);
+  btn('Con mis ISO').click(); await sleep(80);
+  t('«Con mis ISO / OVA / ZIP» abre el editor de imágenes', /con tus imágenes/.test(tx('#doc')) && !!btn('Elegir fichero…') && !!btn('Añadir máquina'));
+  t('el editor de imágenes no pide script, caja ni IP', !$$('#doc .lab-script').length && !/Caja|IP privada/.test(tx('#doc')));
+  btn('Elegir fichero…').click(); await sleep(120);
+  t('elegir fichero rellena ruta, arquitectura ARM y nombre', /kali-linux-2026\.2-installer-arm64\.iso/.test(tx('#doc')) && $$('#doc select').some(x => x.value === 'arm64') && $$('#doc input').some(x => /^kali/.test(x.value)));
+  t('al ser ISO ofrece disco nuevo', /Disco nuevo/.test(tx('#doc')));
+  const ti = $$('#doc .lab-form input')[0]; ti.value = 'Mi Kali'; ti.dispatchEvent(new w.Event('input'));
+  btn('Guardar').click(); await sleep(150);
+  const gi = llam.filter(l => l[0] === 'guardar').pop();
+  t('guarda un laboratorio de tipo imágenes con la ruta local y la arquitectura', gi && gi[1].tipo === 'imagenes' && gi[1].maquinas[0].imagen.local === '/Users/x/kali-linux-2026.2-installer-arm64.iso' && gi[1].maquinas[0].arch === 'arm64');
   t('sin errores de la ventana', !errores.length || (console.log(errores.join('\n')), false));
   fs.rmSync(base, { recursive: true, force: true });
   console.log('ok', ok, 'ko', ko); process.exit(0);

@@ -46,6 +46,13 @@ function descarga(url, destino, { modulo, signal, progreso, redirs = 5, tamEsper
     if (signal) signal.addEventListener('abort', () => req.destroy(new Error('cancelado')), { once: true });
   });
 }
+// sha256 de un fichero grande sin cargarlo en memoria
+function sha256De(f, signal) {
+  return new Promise((res, rej) => {
+    const h = require('crypto').createHash('sha256'), r = fs.createReadStream(f);
+    r.on('data', d => { if (signal && signal.aborted) r.destroy(new Error('cancelado')); h.update(d); }); r.on('error', rej); r.on('end', () => res(h.digest('hex')));
+  });
+}
 const mb = (n) => (n / 1048576).toFixed(0) + ' MB';
 
 // ---- Descompresión de un ZIP con el programa del sistema (los ZIP de máquinas pesan casi un giga: no se carga en memoria) ----
@@ -63,14 +70,18 @@ function buscaOva(dir, nivel = 0) {
 
 // ---- Órdenes de VBoxManage (todo como lista de argumentos, sin shell) ----
 const natpf = (puertos) => (puertos || []).flatMap(([g, h]) => ['--natpf1', `p${g},tcp,127.0.0.1,${h},,${g}`]);
-function ordenesCrear({ nombre, maquina, ruta, formato }) {
-  const vm = nombre;
-  if (formato === 'iso') return [
-    ['createvm', '--name', vm, '--ostype', maquina.ostype || 'Linux', '--register'],
-    ['modifyvm', vm, '--memory', String(maquina.ram), '--cpus', String(maquina.cpus), '--nic1', 'nat', ...natpf(maquina.puertos), '--boot1', 'dvd', '--boot2', 'none', '--boot3', 'none', '--boot4', 'none', '--audio-driver', 'none', '--usb', 'off'],
-    ['storagectl', vm, '--name', 'IDE', '--add', 'ide'],
-    ['storageattach', vm, '--storagectl', 'IDE', '--port', '0', '--device', '0', '--type', 'dvddrive', '--medium', ruta],
-  ];
+function ordenesCrear({ nombre, maquina, ruta, formato, discoRuta }) {
+  const vm = nombre, arm = maquina.arch === 'arm64';
+  if (formato === 'iso') {
+    const o = [
+      ['createvm', '--name', vm, ...(arm ? ['--platform-architecture', 'arm'] : []), '--ostype', maquina.ostype || (arm ? 'Other_arm64' : 'Linux'), '--register'],
+      ['modifyvm', vm, '--memory', String(maquina.ram), '--cpus', String(maquina.cpus), '--nic1', 'nat', ...natpf(maquina.puertos), ...(arm ? ['--firmware', 'efi', '--graphicscontroller', 'vmsvga'] : []), '--boot1', 'dvd', '--boot2', maquina.disco ? 'disk' : 'none', '--boot3', 'none', '--boot4', 'none', '--audio-driver', 'none', '--usb', 'off'],
+      ['storagectl', vm, '--name', 'SATA', '--add', 'sata', '--controller', 'IntelAhci'],
+    ];
+    if (maquina.disco && discoRuta) o.push(['createmedium', 'disk', '--filename', discoRuta, '--size', String(maquina.disco * 1024), '--format', 'VDI'], ['storageattach', vm, '--storagectl', 'SATA', '--port', '0', '--device', '0', '--type', 'hdd', '--medium', discoRuta]);
+    o.push(['storageattach', vm, '--storagectl', 'SATA', '--port', '1', '--device', '0', '--type', 'dvddrive', '--medium', ruta]);
+    return o;
+  }
   // OVA/OVF: se importa y se deja con una sola red NAT, sin audio ni USB
   return [
     ['import', ruta, '--vsys', '0', '--vmname', vm, '--memory', String(maquina.ram), '--cpus', String(maquina.cpus)],
@@ -106,14 +117,23 @@ const ESTADO_IMG = { running: 'running', poweroff: 'poweroff', aborted: 'aborted
 async function crearMaquina(ctx, { vbox, dirLab, labId, maquina, existentes, plat, modulo }) {
   const im = maquina.imagen, nombre = nombreVM(labId, maquina.nombre), dir = dirImagenes(dirLab);
   if (existentes && existentes.has(nombre)) { ctx.anota(`\n${maquina.nombre}: ya está creada en VirtualBox (${nombre}).\n`); return true; }
-  const fichero = path.join(dir, im.fichero);
+  fs.mkdirSync(dir, { recursive: true });   // carpeta de trabajo (discos de las máquinas, descomprimidos)
+  const fichero = im.local || path.join(dir, im.fichero);
   // Espacio libre: la descarga, el ZIP descomprimido (otra vez su tamaño) y el disco de la máquina
-  if (!fs.existsSync(fichero) && im.tam) {
+  if (im.local && !fs.existsSync(fichero)) throw new Error(`no encuentro el fichero ${fichero} (¿se movió o está en un disco desconectado?)`);
+  if (!im.local && !fs.existsSync(fichero) && im.tam) {
     const necesario = im.tam * (im.formato === 'zip' ? 3.2 : 1.5); let libre = Infinity;
     try { fs.mkdirSync(dir, { recursive: true }); const st = fs.statfsSync(dir); libre = st.bavail * st.bsize; } catch {}
     if (libre < necesario) throw new Error(`falta espacio en el disco: hacen falta unos ${mb(necesario)} libres y hay ${mb(libre)}`);
   }
-  if (fs.existsSync(fichero)) ctx.anota(`\n${maquina.nombre}: ${im.fichero} ya estaba descargado.\n`);
+  if (im.local) {
+    ctx.anota(`\n${maquina.nombre}: usando el fichero local ${fichero}\n`);
+    if (im.sha256) {
+      ctx.anota('Comprobando el sha256…\n'); const h = await sha256De(fichero, ctx.signal);
+      if (h !== im.sha256) { ctx.anota(`\n✗ El sha256 no coincide (esperado ${im.sha256.slice(0, 12)}…, calculado ${h.slice(0, 12)}…): no se crea la máquina.\n`); return false; }
+      ctx.anota('sha256 correcto.\n');
+    }
+  } else if (fs.existsSync(fichero)) ctx.anota(`\n${maquina.nombre}: ${im.fichero} ya estaba descargado.\n`);
   else {
     ctx.anota(`\n${maquina.nombre}: descargando ${im.fichero}${im.tam ? ' (' + mb(im.tam) + ')' : ''}…\n`);
     let ult = -1;
@@ -133,11 +153,12 @@ async function crearMaquina(ctx, { vbox, dirLab, labId, maquina, existentes, pla
     if (!ova) { ctx.anota('\n✗ El ZIP no contiene ninguna máquina (.ova o .ovf).\n'); return false; }
     ruta = ova; formato = 'ova';
   }
-  for (const args of ordenesCrear({ nombre, maquina, ruta, formato })) {
+  const discoRuta = maquina.disco && formato === 'iso' ? path.join(dir, nombre + '.vdi') : '';
+  for (const args of ordenesCrear({ nombre, maquina, ruta, formato, discoRuta })) {
     if (ctx.cancelado()) throw new Error('cancelado');
     const r = await ctx.ejecuta(vbox, args, dir); if (r.err || r.code !== 0) { ctx.anota(`\n✗ VBoxManage ${args[0]} falló.\n`); if (args[0] !== 'import' && args[0] !== 'createvm') await ctx.ejecuta(vbox, ['unregistervm', nombre, '--delete'], dir); return false; }
   }
   ctx.anota(`\n✓ ${maquina.nombre} creada en VirtualBox como ${nombre}.\n`); return true;
 }
 
-module.exports = { ordenSnapshot, snapshotsDe, nombreVM, dirImagenes, descarga, ordenDescomprimir, buscaOva, natpf, ordenesCrear, ordenControl, vmsDe, estadoDe, ESTADO_IMG, crearMaquina, ACCIONES_IMG };
+module.exports = { sha256De, ordenSnapshot, snapshotsDe, nombreVM, dirImagenes, descarga, ordenDescomprimir, buscaOva, natpf, ordenesCrear, ordenControl, vmsDe, estadoDe, ESTADO_IMG, crearMaquina, ACCIONES_IMG };

@@ -547,3 +547,17 @@ body.foco .pdfp{top:0}
 .lab-hct{opacity:.55;flex:none}.lab-hce{flex:none;width:1.2em;text-align:center;color:#3fb950}.lab-hc.mal .lab-hce{color:#f85149}.lab-hc.canc .lab-hce{color:#d29922}.lab-hc.en .lab-hce{color:#58a6ff}
 .lab-hcm{margin-left:calc(5.5em + 1.2em);font-size:11px;opacity:.55}
 .lab-hcd{margin:4px 0 4px 0}.lab-hcd pre{margin:6px 0 0;padding:8px;max-height:220px;overflow:auto;border-radius:8px;background:#0b0e12;white-space:pre-wrap;overflow-wrap:anywhere}
+
+/* Laboratorio: máquinas en pestañas */
+.lab-tabs{display:flex;gap:4px;flex-wrap:wrap;align-items:flex-end;border-bottom:1px solid var(--line);margin:0 0 14px}
+.lab-tab{display:flex;align-items:center;border-radius:9px 9px 0 0;background:var(--hover);color:var(--mut);border:0;padding:0;font:inherit;font-size:13px;cursor:pointer}
+.lab-tab>button,button.lab-tab{border:0;background:transparent;color:inherit;font:inherit;cursor:pointer;padding:6px 12px}
+.lab-tab .lab-tab-x{padding:6px 9px 6px 0;opacity:.6}.lab-tab .lab-tab-x:hover{opacity:1;color:var(--err)}
+.lab-tab.on{background:var(--sel);color:var(--fg);box-shadow:inset 0 -2px 0 var(--acc)}.lab-tab.fin{opacity:.7}
+.lab-pest{max-width:none}
+.lab-pest-ssh{height:calc(100vh - 190px);min-height:260px}.lab-xterm{height:100%;background:#17171a;border-radius:10px;padding:8px 6px;overflow:hidden}
+@media(prefers-color-scheme:light){.lab-xterm{background:#fbfbfc}}
+.lab-pan-barra{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}.lab-pan-barra button{border:0;border-radius:9px;padding:5px 11px;background:var(--hover);color:var(--fg);cursor:pointer;font:inherit}
+.lab-pan-pantalla{background:#000;border-radius:10px;min-height:240px;display:flex;align-items:center;justify-content:center;outline:none;overflow:hidden;cursor:text}
+.lab-pan-pantalla:focus{box-shadow:0 0 0 2px var(--acc)}.lab-pan-img{display:block;max-width:100%;max-height:calc(100vh - 260px);image-rendering:auto}
+.lab-uf{display:flex;flex-direction:column;gap:3px;margin:10px 0}.lab-uf input,.lab-uf select,.lab-uf textarea{width:100%;border:1px solid var(--line);background:var(--hover);color:var(--fg);border-radius:9px;padding:7px 10px;font:inherit;outline:none}.lab-uf textarea{font-family:ui-monospace,Menlo,monospace;font-size:12px;resize:vertical}.lab-uf input:focus,.lab-uf select:focus,.lab-uf textarea:focus{border-color:var(--acc)}

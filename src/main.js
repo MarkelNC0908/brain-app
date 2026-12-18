@@ -871,7 +871,11 @@ async function labDetecta(forzar) {
 }
 const labProveedor = (v) => labMod.eligeProveedor(labLeeAjustes().proveedor, v.proveedores);
 const labImg = require('./lab-imagenes');   // laboratorios de ISO/OVA/ZIP en VirtualBox
-const labPrep = (lab, v, extra) => labMod.prepara(labBase(), lab, { arch: labMod.archDe(), proveedor: labProveedor(v), ...extra });   // el Vagrantfile se genera para el proveedor y la arquitectura de este equipo
+// Usuarios propios por máquina: userData/laboratorios/usuarios.json = { <labId>: { <máquina>: { nombre, sudo, clave, clavePriv } } }
+const labUsuariosF = () => path.join(labBase(), 'usuarios.json');
+const labUsuariosTodos = () => { try { const j = JSON.parse(fs.readFileSync(labUsuariosF(), 'utf8')); return j && typeof j === 'object' && !Array.isArray(j) ? j : {}; } catch { return {}; } };
+const labUsuariosDe = (id) => { const t = labUsuariosTodos()[id], out = {}; if (t && typeof t === 'object') for (const [maq, u] of Object.entries(t)) { const [err, ok] = labMod.limpiaUsuario(u); if (!err && labMod.NOMBRE_RE.test(maq)) out[maq] = ok; } return out; };   // lo que no valida se ignora
+const labPrep = (lab, v, extra) => labMod.prepara(labBase(), lab, { arch: labMod.archDe(), proveedor: labProveedor(v), usuarios: labUsuariosDe(lab.id), ...extra });   // el Vagrantfile se genera para el proveedor y la arquitectura de este equipo
 const labVBox = (v) => ((v.proveedores || []).find(p => p.id === 'virtualbox') || {}).ruta || '';
 ipcMain.handle('lab:estado', async (e, forzar) => {
   if (!fromWin(e)) return { ok: false };
@@ -942,7 +946,7 @@ ipcMain.handle('lab:accion', async (e, id, accion, maquina) => {
     const r = await dialog.showMessageBox(win, { type: 'warning', title: 'Destruir máquinas', message: `¿Destruir ${maquina ? 'la máquina «' + maquina + '»' : 'todas las máquinas'} de «${lab.titulo}»?`, detail: 'Se borran sus discos y todo lo que hayas hecho dentro. La próxima vez se crean de cero (la caja descargada se conserva).', buttons: ['Cancelar', 'Destruir'], defaultId: 0, cancelId: 0 });
     if (r.response !== 1) return { ok: false, cancelado: true };
   }
-  if (['up', 'reload', 'provision', 'resume'].includes(accion) && !(await labApruebaBrain(lab, prep.vagrantfile))) return { ok: false, cancelado: true };
+  if (['up', 'reload', 'provision', 'resume', 'usuario'].includes(accion) && !(await labApruebaBrain(lab, prep.vagrantfile))) return { ok: false, cancelado: true };
   if (accion === 'up') args.push('--provider', labProveedor(v));
   labEj.lanza(id, v.ruta, prep.dir, args, { etiqueta: accion });
   return { ok: true, editado: prep.editado };
@@ -966,7 +970,7 @@ ipcMain.handle('lab:maquinas', async (e, id) => {
     const v0 = await labDetecta(false), vb = labVBox(v0); if (!vb) return { ok: false, msg: 'No encuentro VirtualBox en este equipo', estados: todas };
     const vms = labImg.vmsDe((await labExec(vb, ['list', 'vms'], 20000)).out), estados = {}, descargados = {};
     for (const m of lab.maquinas) {
-      const n = labImg.nombreVM(id, m.nombre); descargados[m.nombre] = fs.existsSync(path.join(labImg.dirImagenes(dir), m.imagen.fichero));
+      const n = labImg.nombreVM(id, m.nombre); descargados[m.nombre] = fs.existsSync(m.imagen.local || path.join(labImg.dirImagenes(dir), m.imagen.fichero));
       if (!vms.has(n)) { estados[m.nombre] = 'not_created'; continue; }
       const st = labImg.estadoDe((await labExec(vb, ['showvminfo', n, '--machinereadable'], 20000, undefined, id)).out); estados[m.nombre] = labImg.ESTADO_IMG[st] || st || 'unknown';
     }
@@ -984,7 +988,7 @@ async function labAccionImagen(lab, accion, maquina) {
   const m = lab.maquinas.find(x => x.nombre === maquina); if (!m) return { ok: false, msg: 'Elige una máquina de este laboratorio' };
   if (!vb) return { ok: false, msg: 'Estas máquinas necesitan VirtualBox y no lo encuentro en este equipo' };
   if (labEj.ocupado(lab.id)) return { ok: false, msg: 'Ya hay una operación en marcha en este laboratorio' };
-  if (accion === 'crear' && labMod.archDe() !== 'amd64') return { ok: false, msg: 'Estas imágenes son para procesadores Intel/AMD: VirtualBox no las arranca en un Mac con chip M' };
+  if (accion === 'crear' && (m.arch || 'amd64') !== labMod.archDe()) return { ok: false, msg: m.arch === 'arm64' ? 'Esta imagen es para procesadores ARM y este equipo es Intel/AMD' : 'Esta imagen es para procesadores Intel/AMD: VirtualBox no la arranca en un Mac con chip M. Elige una imagen ARM64.' };
   let dirLab; try { dirLab = labMod.carpeta(labBase(), lab.id); fs.mkdirSync(dirLab, { recursive: true }); } catch (err) { return { ok: false, msg: String(err.message || err) }; }
   if (accion === 'destruir') {
     const r = await dialog.showMessageBox(win, { type: 'warning', title: 'Destruir máquina', message: `¿Destruir la máquina «${m.nombre}» de «${lab.titulo}»?`, detail: 'Se borra la máquina de VirtualBox con su disco. El fichero descargado se conserva para crearla otra vez sin volver a bajarlo.', buttons: ['Cancelar', 'Destruir'], defaultId: 0, cancelId: 0 });
@@ -1069,6 +1073,130 @@ ipcMain.handle('lab:terminal', async (e, id, maquina) => {
   const m = maquina ? lab.maquinas.find(x => x.nombre === maquina) : null; if (maquina && !m) return { ok: false, msg: 'Esa máquina no es de este laboratorio' };
   try { const v = await labDetecta(false), { dir } = labPrep(lab, v); return { ok: true, linea: labMod.comandoTerminal(dir, v.ruta || 'vagrant', maquina || '', process.platform, !!(m && m.windows)) }; } catch (err) { return { ok: false, msg: String(err.message || err) }; }
 });
+// ---- Consola en pestañas: SSH (varias sesiones a la vez) y pantalla de VirtualBox ----
+// Cada pestaña SSH es su propio `vagrant ssh <máquina>` en un pty (no el shell del panel de abajo). La pantalla usa las capturas y el teclado de VBoxManage.
+const labCons = require('./lab-consola');
+const labSes = new labCons.Sesiones({ pty, alDato: (sid, d) => envia('lab:consolaDato', sid, d), alSalir: (sid, code) => envia('lab:consolaFin', sid, code) });
+app.on('before-quit', () => { try { labSes.cierraTodas(); } catch {} });
+ipcMain.handle('lab:consolaSsh', async (e, id, maquina, cols, rows) => {
+  if (!fromWin(e)) return { ok: false }; const lab = await labBusca(id); if (!lab) return { ok: false, msg: 'No encuentro ese laboratorio' };
+  if (lab.tipo === 'imagenes') return { ok: false, msg: 'Estas máquinas no tienen SSH: usa la pestaña «Pantalla»' };
+  const m = lab.maquinas.find(x => x.nombre === maquina); if (!m) return { ok: false, msg: 'Esa máquina no es de este laboratorio' };
+  if (m.windows) return { ok: false, msg: 'Las máquinas Windows no usan SSH: usa «Pantalla» o «Escritorio remoto»' };
+  try {
+    const v = await labDetecta(false); if (!v.ruta) return { ok: false, msg: 'No encuentro Vagrant en este equipo' };
+    const { dir } = labPrep(lab, v);
+    if (!labMod.maquinasCreadas(dir).includes(maquina)) return { ok: false, msg: 'La máquina aún no está creada: arráncala primero' };
+    let o = labCons.ordenSsh(dir, v.ruta, maquina);
+    const usu = labUsuariosDe(id)[maquina];
+    if (usu) {   // entra con el usuario propio de esa máquina (no «vagrant»): hace falta su clave privada
+      if (usu.clavePriv && !fs.existsSync(usu.clavePriv)) return { ok: false, msg: `No encuentro la clave privada de «${usu.nombre}»: ${usu.clavePriv}` };
+      const cfg = await new Promise(res => execFile(v.ruta, ['ssh-config', maquina], { cwd: dir, timeout: 20000, env: labEj.entorno(), windowsHide: true }, (err, so) => res(err ? null : labCons.parseSshConfig(so))));
+      if (!cfg) return { ok: false, msg: 'No pude leer la dirección SSH de la máquina (¿está encendida?)' };
+      const c = labCons.ordenSshUsuario({ ...cfg, usuario: usu.nombre, clavePriv: usu.clavePriv, ssh: IS_WIN ? 'ssh.exe' : 'ssh' });
+      o = { ...c, cwd: dir };
+    }
+    try { const a = require('./ptyfix').aseguraHelper(); a.fallos.forEach(f => console.error('consola: no se pudo dar permiso a', f.ruta, f.msg)); } catch {}
+    const sid = labSes.abre({ ...o, env: { ...labEj.entorno(), TERM: 'xterm-256color', COLORTERM: 'truecolor' }, cols, rows });
+    diag.info('laboratorio', `${id}: consola SSH abierta en ${maquina}`);
+    return { ok: true, sid };
+  } catch (err) { return { ok: false, msg: String(err.message || err) }; }
+});
+ipcMain.on('lab:consolaWrite', (e, sid, d) => { if (fromWin(e) && typeof sid === 'string') labSes.escribe(sid, d); });
+ipcMain.on('lab:consolaResize', (e, sid, c, r) => { if (fromWin(e) && typeof sid === 'string') labSes.redimensiona(sid, c | 0, r | 0); });
+ipcMain.handle('lab:consolaCierra', (e, sid) => ({ ok: fromWin(e) && typeof sid === 'string' ? labSes.cierra(sid) : false }));
+// Máquina de VirtualBox de una máquina del laboratorio (Vagrant o imagen). Solo VirtualBox: es el único que tiene capturas y teclado por línea de órdenes
+async function labPantallaCtx(e, id, maquina) {
+  if (!fromWin(e)) return { error: 'No permitido' };
+  const lab = await labBusca(id); if (!lab) return { error: 'No encuentro ese laboratorio' };
+  const m = lab.maquinas.find(x => x.nombre === maquina); if (!m) return { error: 'Esa máquina no es de este laboratorio' };
+  const v = await labDetecta(false), vb = labVBox(v); if (!vb) return { error: 'La pantalla en la app necesita VirtualBox y no lo encuentro' };
+  if (lab.tipo !== 'imagenes' && labProveedor(v) !== 'virtualbox') return { error: 'La pantalla en la app solo funciona con VirtualBox' };
+  return { lab, m, vb, vm: labCons.nombreVM(lab.id, m.nombre), env: labEj.entorno() };
+}
+const vbRun = (vb, args, env, timeout = 10000) => new Promise(res => execFile(vb, args, { timeout, env, windowsHide: true, maxBuffer: 1024 * 1024 }, (err, so, se) => res({ err, out: String(so || '') + String(se || '') })));
+const labPantallaOcupada = new Set();
+ipcMain.handle('lab:pantalla', async (e, id, maquina) => {
+  const c = await labPantallaCtx(e, id, maquina); if (c.error) return { ok: false, msg: c.error };
+  if (labPantallaOcupada.has(c.vm)) return { ok: true, repetida: true };   // una captura a la vez por máquina
+  labPantallaOcupada.add(c.vm);
+  const tmp = path.join(app.getPath('temp'), `brain-pantalla-${process.pid}-${require('crypto').randomBytes(4).toString('hex')}.png`);
+  try {
+    const r = await vbRun(c.vb, labCons.ordenCaptura(c.vm, tmp), c.env);
+    if (r.err) {
+      const estado = labCons.estadoVM((await vbRun(c.vb, ['showvminfo', c.vm, '--machinereadable'], c.env, 8000)).out);
+      return { ok: false, estado, msg: !estado ? 'La máquina aún no está creada en VirtualBox' : estado === 'running' ? 'No pude capturar la pantalla: ' + labMod.limpiaAnsi(r.out).trim().split('\n').pop() : 'La máquina no está encendida' };
+    }
+    const png = fs.readFileSync(tmp); return { ok: true, png: 'data:image/png;base64,' + png.toString('base64') };
+  } catch (err) { return { ok: false, msg: String(err.message || err) }; }
+  finally { labPantallaOcupada.delete(c.vm); try { fs.unlinkSync(tmp); } catch {} }
+});
+ipcMain.handle('lab:pantallaTecla', async (e, id, maquina, ev) => {
+  const c = await labPantallaCtx(e, id, maquina); if (c.error) return { ok: false, msg: c.error };
+  const ords = labCons.ordenesTecla(c.vm, ev && typeof ev === 'object' ? { key: String(ev.key || '').slice(0, 20), code: String(ev.code || '').slice(0, 20), ctrl: !!ev.ctrl, alt: !!ev.alt, shift: !!ev.shift, meta: !!ev.meta } : null);
+  for (const a of ords) { const r = await vbRun(c.vb, a, c.env, 8000); if (r.err) return { ok: false, msg: 'No pude enviar la tecla' }; }
+  return { ok: true, enviadas: ords.length };
+});
+ipcMain.handle('lab:pantallaCad', async (e, id, maquina) => {
+  const c = await labPantallaCtx(e, id, maquina); if (c.error) return { ok: false, msg: c.error };
+  const r = await vbRun(c.vb, labCons.ordenCtrlAltSupr(c.vm), c.env, 8000); return { ok: !r.err, msg: r.err ? 'No pude enviar Ctrl+Alt+Supr' : '' };
+});
+// Enciende la máquina SIN ventana de VirtualBox (la ves en la pestaña). Si ya está encendida no hace nada.
+ipcMain.handle('lab:pantallaInicia', async (e, id, maquina) => {
+  const c = await labPantallaCtx(e, id, maquina); if (c.error) return { ok: false, msg: c.error };
+  const estado = labCons.estadoVM((await vbRun(c.vb, ['showvminfo', c.vm, '--machinereadable'], c.env, 8000)).out);
+  if (!estado) return { ok: false, msg: 'La máquina aún no está creada: créala o arráncala desde su laboratorio' };
+  if (estado === 'running') return { ok: true, yaEncendida: true };
+  if (!['poweroff', 'aborted', 'saved'].includes(estado)) return { ok: false, msg: `La máquina está en estado «${estado}»` };
+  const r = await vbRun(c.vb, labCons.ordenIniciarSinVentana(c.vm), c.env, 60000);
+  diag.info('laboratorio', `${id}: ${maquina} encendida sin ventana → ${r.err ? 'error' : 'bien'}`);
+  return r.err ? { ok: false, msg: 'No se pudo encender: ' + labMod.limpiaAnsi(r.out).trim().split('\n').pop() } : { ok: true };
+});
+// Elegir una ISO, OVA/OVF o ZIP del propio equipo para una máquina de un laboratorio de imágenes (solo se guarda la ruta: no se copia ni se sube)
+ipcMain.handle('lab:elegirImagen', async (e) => {
+  if (!fromWin(e)) return { ok: false };
+  const r = await dialog.showOpenDialog(win, { title: 'Elige la imagen de la máquina (ISO, OVA, OVF o ZIP)', properties: ['openFile'], filters: [{ name: 'Imágenes de máquina', extensions: ['iso', 'ova', 'ovf', 'zip'] }] });
+  if (r.canceled || !r.filePaths[0]) return { ok: false, cancelado: true };
+  const f = r.filePaths[0]; let tam = 0; try { tam = fs.statSync(f).size; } catch { return { ok: false, msg: 'No se pudo leer el fichero' }; }
+  const nombre = path.basename(f), base = nombre.toLowerCase();
+  // pistas del nombre para rellenar el formulario (el alumno puede cambiarlas)
+  const arch = /arm64|aarch64/.test(base) ? 'arm64' : 'amd64';
+  const ostype = /kali|debian/.test(base) ? (arch === 'arm64' ? (/kali/.test(base) ? 'Debian_arm64' : 'Debian_arm64') : 'Debian_64') : /ubuntu/.test(base) ? (arch === 'arm64' ? 'Ubuntu_arm64' : 'Ubuntu_64') : /win/.test(base) ? (arch === 'arm64' ? 'Windows11_arm64' : 'Windows11_64') : (arch === 'arm64' ? 'Other_arm64' : 'Linux_64');
+  return { ok: true, ruta: f, nombre, tam, arch, ostype };
+});
+// ---- Usuario propio por máquina (se crea al arrancar con un paso idempotente del Vagrantfile) ----
+ipcMain.handle('lab:usuarioLee', (e, id) => (fromWin(e) && typeof id === 'string' && /^[a-z0-9][a-z0-9-]{1,59}$/.test(id) ? { ok: true, usuarios: Object.fromEntries(Object.entries(labUsuariosDe(id)).map(([m, u]) => [m, { nombre: u.nombre, sudo: u.sudo, clave: u.clave, clavePriv: u.clavePriv }])) } : { ok: false, usuarios: {} }));
+ipcMain.handle('lab:usuarioGuarda', async (e, id, maquina, u) => {
+  if (!fromWin(e)) return { ok: false }; const lab = await labBusca(id); if (!lab || lab.tipo === 'imagenes') return { ok: false, msg: 'Este laboratorio no admite usuarios propios' };
+  const m = lab.maquinas.find(x => x.nombre === maquina); if (!m) return { ok: false, msg: 'Esa máquina no es de este laboratorio' };
+  if (m.windows) return { ok: false, msg: 'Las máquinas Windows aún no admiten usuario propio' };
+  const todos = labUsuariosTodos(); const mio = { ...(todos[id] && typeof todos[id] === 'object' ? todos[id] : {}) };
+  if (u == null) delete mio[maquina];
+  else { const [err, ok] = labMod.limpiaUsuario(u); if (err) return { ok: false, msg: err }; mio[maquina] = ok; }
+  if (Object.keys(mio).length) todos[id] = mio; else delete todos[id];
+  try { fs.mkdirSync(labBase(), { recursive: true }); const f = labUsuariosF(), tmp = f + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(todos, null, 1), { mode: 0o600 }); fs.renameSync(tmp, f); }
+  catch (err) { return { ok: false, msg: 'No se pudo guardar: ' + String(err.message || err) }; }
+  try { const v = await labDetecta(false); labPrep(lab, v); } catch {}   // regenera el Vagrantfile (si no lo has editado a mano)
+  diag.info('laboratorio', `${id}: ${u == null ? 'usuario quitado' : 'usuario «' + mio[maquina].nombre + '» guardado'} en ${maquina}`);
+  return { ok: true, usuario: u == null ? null : mio[maquina] };
+});
+// Clave pública del equipo (la primera que haya en ~/.ssh) con la ruta de su clave privada
+function labMiClave() {
+  const dir = path.join(app.getPath('home'), '.ssh');
+  for (const n of ['id_ed25519', 'id_ecdsa', 'id_rsa']) {
+    try { const pub = fs.readFileSync(path.join(dir, n + '.pub'), 'utf8').trim(); const [err] = labMod.limpiaUsuario({ nombre: 'x', clave: pub }); if (!err && fs.existsSync(path.join(dir, n))) return { ok: true, clave: pub, clavePriv: path.join(dir, n), fichero: n + '.pub' }; } catch {}
+  }
+  return { ok: false, msg: 'No hay clave SSH en ~/.ssh. Créala en una terminal con: ssh-keygen -t ed25519' };
+}
+ipcMain.handle('lab:usuarioMiClave', (e) => (fromWin(e) ? labMiClave() : { ok: false }));
+ipcMain.handle('lab:usuarioElige', async (e) => {
+  if (!fromWin(e)) return { ok: false };
+  const r = await dialog.showOpenDialog(win, { title: 'Elige tu clave PÚBLICA (.pub)', defaultPath: path.join(app.getPath('home'), '.ssh'), properties: ['openFile'], filters: [{ name: 'Clave pública', extensions: ['pub'] }, { name: 'Todos', extensions: ['*'] }] });
+  if (r.canceled || !r.filePaths[0]) return { ok: false, cancelado: true };
+  const f = r.filePaths[0]; let txt = ''; try { if (fs.statSync(f).size > 20000) return { ok: false, msg: 'Ese fichero es demasiado grande para ser una clave pública' }; txt = fs.readFileSync(f, 'utf8').trim(); } catch { return { ok: false, msg: 'No se pudo leer el fichero' }; }
+  const [err] = labMod.limpiaUsuario({ nombre: 'x', clave: txt }); if (err) return { ok: false, msg: err };
+  const priv = f.replace(/\.pub$/, ''); return { ok: true, clave: txt.replace(/\s+/g, ' '), clavePriv: priv !== f && fs.existsSync(priv) ? priv : '', fichero: path.basename(f) };
+});
 // Laboratorios propios: se guardan validados en propios.json; al cambiarlos se regenera su Vagrantfile (salvo que lo hayas editado a mano)
 ipcMain.handle('lab:guardarPropio', (e, def) => {
   if (!fromWin(e) || !def || typeof def !== 'object') return { ok: false };
@@ -1078,7 +1206,7 @@ ipcMain.handle('lab:guardarPropio', (e, def) => {
   if (existe >= 0 && labEj.ocupado(id)) return { ok: false, msg: 'Espera a que termine la operación en marcha' };
   const [err, lab] = labMod.limpiaLab({ ...def, id }, 'propio'); if (err) return { ok: false, msg: err };
   try { labMod.vagrantfile(lab); } catch (er) { return { ok: false, msg: String(er.message || er) }; }
-  const guardar = { id: lab.id, sigla: lab.sigla, titulo: lab.titulo, descripcion: lab.descripcion, maquinas: lab.maquinas, ejercicios: lab.ejercicios };
+  const guardar = { id: lab.id, tipo: lab.tipo, sigla: lab.sigla, titulo: lab.titulo, descripcion: lab.descripcion, maquinas: lab.maquinas, ejercicios: lab.ejercicios };
   if (existe >= 0) propios[existe] = guardar; else propios.push(guardar);
   try { fs.mkdirSync(labBase(), { recursive: true }); escribeJSON(path.join(labBase(), 'propios.json'), propios); } catch (er) { return { ok: false, msg: String(er.message || er) }; }
   diag.info('laboratorio', `${existe >= 0 ? 'cambiado' : 'creado'} el laboratorio propio ${lab.id}`);
@@ -1261,7 +1389,7 @@ app.on('window-all-closed', () => app.quit());
 // ---- prueba de arranque: carga la interfaz real, recorre las pantallas y comprueba que no hay errores de la ventana ni del proceso ----
 function prueba_humo() {
   const errores = [], fin = (ok, msg) => { console.log((ok ? 'HUMO_OK ' : 'HUMO_FALLO ') + msg); app.exit(ok ? 0 : 1); };
-  setTimeout(() => fin(false, 'tiempo agotado (60 s)'), 60000);
+  setTimeout(() => fin(false, 'tiempo agotado'), process.env.BRAIN_HUMO_LABTAB ? 150000 : 60000);
   win.webContents.on('console-message', (_e, nivel, msg, linea, fuente) => { if (nivel >= 3) errores.push(`${String(fuente).split('/').pop()}:${linea} ${msg}`.slice(0, 200)); });
   win.webContents.on('render-process-gone', (_e, d) => fin(false, 'se cayó la ventana: ' + d.reason));
   process.on('uncaughtException', (e) => errores.push('proceso: ' + (e && e.message)));
@@ -1285,6 +1413,27 @@ function prueba_humo() {
         await js("(() => { const e = document.querySelector('.lab-ejs'); if (e) e.scrollIntoView(); })()"); await esp(300); await foto('laboratorio-ejercicios');
         await js("document.querySelector('#doc').scrollTop = 0"); await js("labComandos('')"); await esp(1200); await foto('laboratorio-comandos'); await js("(document.getElementById('lab-cmdwin')||{remove(){}}).remove(); LAB.cmd = null");
         await modo('Semana');
+      }
+      // BRAIN_HUMO_LABTAB=<labId>:<máquina>: abre de verdad la pestaña SSH y la de pantalla de una máquina ya creada (ver test/humo-lab.js)
+      if (process.env.BRAIN_HUMO_LABTAB) {
+        const [lid, maq] = process.env.BRAIN_HUMO_LABTAB.split(':');
+        r.lab = await js(String.raw`(async () => { try {
+          const esp = (ms) => new Promise(r => setTimeout(r, ms)), o = {};
+          await labCarga(false); showLaboratorio(); await esp(500); const l = labDe(${JSON.stringify(lid)}); if (!l) return { error: 'no está el laboratorio' };
+          labAbre(l.id); await esp(1500); await labCargaUsuarios(l.id); o.usuario = ((LAB.usu[l.id] || {})[${JSON.stringify(maq)}] || {}).nombre || null;
+          o.botones = [...document.querySelectorAll('.lab-maq button')].map(b => b.textContent);
+          const m = l.maquinas.find(x => x.nombre === ${JSON.stringify(maq)});
+          await labTabsSsh(l, m); await esp(1500); const t = LABT.tabs.find(x => x.tipo === 'ssh'); if (!t) return { ...o, error: 'no se abrió la pestaña SSH' };
+          o.barra = [...document.querySelectorAll('.lab-tab')].map(b => b.textContent);
+          window.brain.labConsolaWrite(t.sid, 'echo QUIEN_$(id -un)_FIN\n'); let buf = '';
+          for (let i = 0; i < 40 && !/QUIEN_\w+_FIN/.test(buf); i++) { await esp(500); const b = t.xt.buffer.active; buf = ''; for (let k = 0; k < b.length; k++) { const ln = b.getLine(k); if (ln) buf += ln.translateToString(true) + '\n'; } }
+          o.ssh = (buf.match(/QUIEN_(\w+)_FIN/) || [])[1] || ('sin respuesta: ' + buf.slice(-200));
+          await labTabsPantalla(l, m, false); await esp(2500); const p = LABT.tabs.find(x => x.tipo === 'pantalla');
+          o.pantalla = !!p && /^data:image\/png/.test(p.img.src || '') && (p.img.src.length > 2000); o.estadoPantalla = p && p.est.textContent;
+          p.pantalla.focus(); const ev = (k, c) => p.pantalla.dispatchEvent(new KeyboardEvent('keydown', { key: k, code: c, bubbles: true, cancelable: true })); ev('a', 'KeyA');
+          await esp(800); labTabsCierra(p); labTabsCierra(t); o.cerradas = LABT.tabs.length; return o;
+        } catch (e) { return { error: String(e && e.stack || e).slice(0, 500) }; } })()`);
+        if (!r.lab || r.lab.error || r.lab.ssh !== (process.env.BRAIN_HUMO_LABUSER || 'vagrant') || !r.lab.pantalla || r.lab.cerradas !== 0) return fin(false, 'pestañas del laboratorio: ' + JSON.stringify(r.lab));
       }
       const vacias = Object.entries(r.pantallas).filter(([, n]) => !n).map(([k]) => k);
       if (!r.apuntes || !r.arbol) return fin(false, 'no cargó los apuntes: ' + JSON.stringify(r));

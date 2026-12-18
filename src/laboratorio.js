@@ -93,17 +93,57 @@ function limpiaMaquina(m, i = 0) {
   const B = BOXES[box];
   return [null, { nombre, box, ip, ips, puertos, ram: entero(m.ram, 256, 32768, 1024), cpus: entero(m.cpus, 1, 16, 1), script, pasos, gui: !!m.gui, windows: !!(m.windows || (B && B.windows)) }];
 }
+// ---- Usuario propio en una máquina (además de «vagrant») ----
+// Se guarda aparte (usuarios.json) por laboratorio y máquina, así vale también para los laboratorios del catálogo sin duplicarlos.
+// Solo con clave pública SSH: nunca se escribe una contraseña en el Vagrantfile (queda en claro en tu equipo y en la máquina).
+const USUARIO_RE = /^[a-z_][a-z0-9_-]{0,30}$/, CLAVE_RE = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com) [A-Za-z0-9+\/=]{20,1500}( [\w@.+-]{1,64})?$/;
+const RESERVADOS = new Set(['root', 'daemon', 'bin', 'sys', 'nobody', 'sshd', 'www-data', 'mysql', 'postgres']);
+function limpiaUsuario(u) {
+  if (!u || typeof u !== 'object') return ['usuario vacío'];
+  const nombre = String(u.nombre || '').trim();
+  if (!USUARIO_RE.test(nombre)) return [`el usuario «${nombre.slice(0, 40)}» solo puede llevar minúsculas, números, guion y guion bajo (empieza por letra o «_», máx. 31)`];
+  if (RESERVADOS.has(nombre)) return [`«${nombre}» es un usuario del sistema: elige otro nombre`];
+  const clave = String(u.clave || '').trim().replace(/\s+/g, ' ');
+  if (/PRIVATE KEY/.test(clave)) return ['Eso es una clave PRIVADA: pega la clave pública (el fichero .pub)'];
+  if (!CLAVE_RE.test(clave)) return ['La clave pública SSH no es válida: debe empezar por ssh-ed25519, ssh-rsa o ecdsa-sha2-… (el contenido de tu fichero .pub)'];
+  let clavePriv = String(u.clavePriv || '').trim();
+  if (clavePriv && (clavePriv.length > 400 || /[\0\r\n]/.test(clavePriv) || clavePriv.endsWith('.pub'))) return ['La clave privada debe ser la ruta de un fichero (sin .pub)'];
+  return [null, { nombre, sudo: u.sudo !== false, clave, clavePriv }];
+}
+// Script (bash) que crea o actualiza el usuario. Idempotente: se ejecuta en cada arranque (`run: "always"`). Valores entre comillas simples ya validados.
+function scriptUsuario(u) {
+  const q = (x) => "'" + String(x).replace(/'/g, "'\\''") + "'";
+  const L = ['set -e', `U=${q(u.nombre)}`, `KEY=${q(u.clave)}`,
+    'id "$U" >/dev/null 2>&1 || useradd -m -s /bin/bash "$U"',
+    'usermod -s /bin/bash -p "*" "$U"   # sin contraseña: solo entra con la clave SSH'];
+  if (u.sudo) L.push('G=sudo; getent group sudo >/dev/null || G=wheel', 'usermod -aG "$G" "$U"', 'echo "$U ALL=(ALL) NOPASSWD:ALL" > "/etc/sudoers.d/90-brain-$U"', 'chmod 440 "/etc/sudoers.d/90-brain-$U"', 'visudo -cf "/etc/sudoers.d/90-brain-$U" >/dev/null || { rm -f "/etc/sudoers.d/90-brain-$U"; echo "sudoers no válido" >&2; exit 1; }');
+  else L.push('gpasswd -d "$U" sudo >/dev/null 2>&1 || true', 'gpasswd -d "$U" wheel >/dev/null 2>&1 || true', 'rm -f "/etc/sudoers.d/90-brain-$U"');
+  L.push('H="$(getent passwd "$U" | cut -d: -f6)"; GR="$(id -gn "$U")"', 'install -d -m 700 -o "$U" -g "$GR" "$H/.ssh"', 'printf "%s\\n" "$KEY" > "$H/.ssh/authorized_keys"', 'chown "$U:$GR" "$H/.ssh/authorized_keys"; chmod 600 "$H/.ssh/authorized_keys"', `echo "Usuario $U listo (${u.sudo ? 'administrador' : 'usuario normal'})"`);
+  return L.join('\n');
+}
 // Máquina de un laboratorio de imágenes: una ISO, una OVA o un ZIP con la máquina, que se descarga y se crea directamente en VirtualBox
 const FICH_RE = /^[\w][\w.-]{0,120}$/, OSTYPE_RE = /^[\w]{2,40}$/;
 function limpiaImagen(m, i = 0) {
   if (!m || typeof m !== 'object') return [`máquina ${i + 1}: vacía`];
   const nombre = String(m.nombre || '').trim().toLowerCase(); if (!NOMBRE_RE.test(nombre)) return [`máquina ${i + 1}: nombre no válido`];
-  const im = m.imagen || {}; let url;
-  try { url = new URL(String(im.url || '')); } catch { return [`${nombre}: falta la dirección de descarga`]; }
-  if (url.protocol !== 'https:') return [`${nombre}: la descarga debe ser https`];
-  const fichero = String(im.fichero || ''); if (!FICH_RE.test(fichero) || !/\.(iso|ova|ovf|zip)$/i.test(fichero)) return [`${nombre}: el fichero debe ser .iso, .ova o .zip`];
+  const im = m.imagen || {}; let url = '', local = '', fichero = String(im.fichero || '');
+  const loc = String(im.local || '').trim();
+  if (loc) {
+    // Fichero del propio equipo (ISO, OVA/OVF o ZIP): ruta absoluta, sin copiarlo ni subirlo a ningún sitio
+    if (loc.length > 1000 || /[\0\r\n]/.test(loc) || !(path.isAbsolute(loc))) return [`${nombre}: la ruta del fichero debe ser absoluta`];
+    local = path.normalize(loc);
+    fichero = path.basename(local).replace(/[^\w.\-]+/g, '_').slice(0, 120);
+  } else {
+    try { url = new URL(String(im.url || '')); } catch { return [`${nombre}: falta la dirección de descarga o el fichero`]; }
+    if (url.protocol !== 'https:') return [`${nombre}: la descarga debe ser https`];
+    url = url.href;
+  }
+  if (!FICH_RE.test(fichero) || !/\.(iso|ova|ovf|zip)$/i.test(fichero)) return [`${nombre}: el fichero debe ser .iso, .ova, .ovf o .zip`];
+  const sha = String(im.sha256 || '').trim().toLowerCase(); if (sha && !/^[0-9a-f]{64}$/.test(sha)) return [`${nombre}: el sha256 debe tener 64 caracteres hexadecimales`];
   const [ep, puertos] = limpiaPuertos(m.puertos, nombre); if (ep) return [ep];
-  return [null, { nombre, box: 'imagen', imagen: { url: url.href, fichero, tam: entero(im.tam, 0, 64 * 1024 ** 3, 0), formato: fichero.split('.').pop().toLowerCase() }, ostype: OSTYPE_RE.test(m.ostype || '') ? m.ostype : 'Linux', ram: entero(m.ram, 256, 16384, 1024), cpus: entero(m.cpus, 1, 8, 1), arch: 'amd64', ip: '', ips: [], puertos, script: '', pasos: [], windows: false }];
+  const arch = m.arch === 'arm64' ? 'arm64' : 'amd64';
+  const formato = fichero.split('.').pop().toLowerCase();
+  return [null, { nombre, box: 'imagen', imagen: { url, ...(local ? { local } : {}), fichero, ...(sha ? { sha256: sha } : {}), tam: entero(im.tam, 0, 64 * 1024 ** 3, 0), formato }, ostype: OSTYPE_RE.test(m.ostype || '') ? m.ostype : (arch === 'arm64' ? 'Other_arm64' : 'Linux'), arch, disco: formato === 'iso' ? entero(m.disco, 0, 512, 0) : 0, ram: entero(m.ram, 256, 16384, 1024), cpus: entero(m.cpus, 1, 8, 1), ip: '', ips: [], puertos, script: '', pasos: [], windows: false }];
 }
 function limpiaLab(def, origen = 'catalogo') {
   if (!def || typeof def !== 'object') return ['laboratorio vacío'];
@@ -128,7 +168,8 @@ const nomArch = (a) => (a === 'arm64' ? 'ARM (Mac con chip M)' : 'Intel/AMD');
 function compatibilidad(lab, { arch = archDe(), proveedor = 'virtualbox' } = {}) {
   const motivos = [], notas = [];
   if (lab.tipo === 'imagenes') {
-    if (arch !== 'amd64') motivos.push(`Estas imágenes son de 32/64 bits Intel/AMD: VirtualBox no las arranca en ${nomArch(arch)}. Úsalas en un equipo Windows o Linux con procesador Intel/AMD.`);
+    const malas = (lab.maquinas || []).filter(m => (m.arch || 'amd64') !== arch);
+    if (malas.length) motivos.push(`${malas.map(m => m.nombre).join(', ')}: ${malas.length > 1 ? 'son imágenes' : 'es una imagen'} ${nomArch(malas[0].arch || 'amd64')} y VirtualBox solo arranca ${nomArch(arch)} en este equipo. Usa una imagen ${nomArch(arch)} o un equipo con ese procesador.`);
     if (proveedor !== 'virtualbox') motivos.push('Estas máquinas se crean directamente en VirtualBox (aunque elijas otro proveedor para Vagrant).');
     return { ok: !motivos.length, motivos, notas };
   }
@@ -175,6 +216,8 @@ function vagrantfile(lab, opts = {}) {
     const principal = [c.extra || '', m.script || ''].filter(x => x.trim()).join('\n');
     if (principal.trim()) L.push(`    m.vm.provision "shell", name: ${q('brain-' + m.nombre)}, privileged: true, inline: ${heredoc(principal)}`);
     (m.pasos || []).forEach((p, i) => L.push(`    m.vm.provision "shell", name: ${q('brain-' + m.nombre + '-' + (i + 2))}, privileged: true${p.reiniciar ? ', reboot: true' : ''}, inline: ${heredoc(p.script)}`));
+    const u = !m.windows && opts.usuarios && opts.usuarios[m.nombre];
+    if (u) L.push(`    m.vm.provision "shell", name: "brain-usuario", privileged: true, run: "always", inline: ${heredoc(scriptUsuario(u))}`);
     L.push('  end');
   }
   L.push('end', '');
@@ -224,10 +267,10 @@ function comandoTerminal(dir, vagrant, maquina, plat = process.platform, windows
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 function carpeta(base, id) { if (!ID_RE.test(id)) throw new Error('laboratorio no válido'); return path.join(base, id); }
 // Escribe el Vagrantfile si no existe o si sigue siendo el que escribió la app; si lo has editado a mano, lo deja (editado: true)
-function prepara(base, lab, { restaurar = false, arch, proveedor } = {}) {
+function prepara(base, lab, { restaurar = false, arch, proveedor, usuarios } = {}) {
   const dir = carpeta(base, lab.id); fs.mkdirSync(dir, { recursive: true });
   if (lab.tipo === 'imagenes') return { dir, editado: false, vagrantfile: '' };   // las imágenes no usan Vagrantfile
-  const vf = lab.vagrantfile || vagrantfile(lab, { arch, proveedor }), f = path.join(dir, 'Vagrantfile'), meta = path.join(dir, '.brain-lab.json');
+  const vf = lab.vagrantfile || vagrantfile(lab, { arch, proveedor, usuarios }), f = path.join(dir, 'Vagrantfile'), meta = path.join(dir, '.brain-lab.json');
   let anterior = null; try { anterior = JSON.parse(fs.readFileSync(meta, 'utf8')); } catch {}
   let actual = null; try { actual = fs.readFileSync(f, 'utf8'); } catch {}
   const editado = actual != null && (!anterior || sha(actual) !== anterior.sha) && actual !== vf;
@@ -246,7 +289,7 @@ function maquinasCreadas(dir) {
 
 // ---- Ejecución de vagrant: una operación por laboratorio, salida en directo y cancelable ----
 // acciones permitidas (nunca se pasa a vagrant un subcomando que venga tal cual de la interfaz)
-const ACCIONES = { up: ['up'], halt: ['halt'], reload: ['reload'], provision: ['provision'], destroy: ['destroy', '-f'], suspend: ['suspend'], resume: ['resume'], status: ['status'] };
+const ACCIONES = { up: ['up'], halt: ['halt'], reload: ['reload'], provision: ['provision'], usuario: ['provision', '--provision-with', 'brain-usuario'], destroy: ['destroy', '-f'], suspend: ['suspend'], resume: ['resume'], status: ['status'] };
 class Ejecutor {
   constructor({ spawn = require('child_process').spawn, plat = process.platform, env = process.env, alSalir = () => {}, alSalida = () => {}, alComando = () => {} } = {}) {
     this.spawn = spawn; this.plat = plat; this.env = env; this.alSalir = alSalir; this.alSalida = alSalida; this.alComando = alComando; this.procesos = new Map(); this.registros = new Map();
@@ -361,4 +404,4 @@ function catalogo(base) {
 }
 const slug = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
 
-module.exports = { muestraComando, argsSnapshot, parseSnapshots, SNAP_RE, PROVEEDORES, BOXES, LABS, AREAS, ESTADOS, ACCIONES, archDe, rutasBusqueda, buscaVagrant, detectaProveedores, eligeProveedor, pluginsDe, limpiaMaquina, limpiaLab, compatibilidad, ramTotal, vagrantfile, labDeNota, parseStatus, limpiaAnsi, comandoTerminal, carpeta, prepara, maquinasCreadas, Ejecutor, argsAccion, argsComando, leePropios, catalogo, slug, ipOk, NOMBRE_RE };
+module.exports = { NOMBRE_RE, limpiaUsuario, scriptUsuario, USUARIO_RE, CLAVE_RE, muestraComando, argsSnapshot, parseSnapshots, SNAP_RE, PROVEEDORES, BOXES, LABS, AREAS, ESTADOS, ACCIONES, archDe, rutasBusqueda, buscaVagrant, detectaProveedores, eligeProveedor, pluginsDe, limpiaMaquina, limpiaLab, compatibilidad, ramTotal, vagrantfile, labDeNota, parseStatus, limpiaAnsi, comandoTerminal, carpeta, prepara, maquinasCreadas, Ejecutor, argsAccion, argsComando, leePropios, catalogo, slug, ipOk, NOMBRE_RE };
